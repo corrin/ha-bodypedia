@@ -16,7 +16,11 @@ Press **Inspect Bluetooth services** to connect and check the profile. Download 
 
 ## Collect evidence
 
-On a computer with Bluetooth and Python 3.12 or newer, install Bleak with `python -m pip install bleak`. From the repository root run `python tools/watch.py` and follow the wake prompts. Compare repeated wakes and verify the device name. Run `python -m tools.capture ADDRESS` with the confirmed address. Keep the scale awake. The collector checks the profile and subscribes to notifications. Raw events stay in a temporary file. Treat captures and addresses as private.
+On a computer with Bluetooth and Python 3.12 or newer, install Bleak with `python -m pip install bleak`. From the repository root run `python tools/watch.py` and follow the wake prompts. Compare repeated wakes and verify the device name. Run `python -m tools.capture ADDRESS` with the confirmed address. Keep the scale awake. The collector checks the profile and subscribes to notifications.
+
+Each run prints its private JSONL path under `captures/` before scanning. It flushes each event with a sequence number, Unix timestamp, monotonic elapsed nanoseconds and attempt number. The record includes matching advertisements seen during discovery, GATT operations, packet bytes, disconnects and errors. A missing end event can indicate an interrupted run. Keep these files local because they may include identifiers and health data.
+
+The collector records application events during one run. It stops after a completed session or exhausted retries. Defaults are three attempts, 35 seconds per scan and up to 60 seconds listening after subscription. Use `--attempts`, `--scan-timeout` and `--seconds` to adjust these limits.
 
 ### Session startup
 

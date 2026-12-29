@@ -8,7 +8,7 @@ COMMAND = "6e400002-b5a3-f393-e0a9-e50e24dcca9e"
 NOTIFY = "6e400003-b5a3-f393-e0a9-e50e24dcca9e"
 
 
-async def inspect_profile(client):
+async def inspect_profile(client, *, record=None):
     services = []
     for service in client.services:
         chars = [
@@ -16,6 +16,8 @@ async def inspect_profile(client):
             for c in service.characteristics
         ]
         services.append({"uuid": service.uuid, "characteristics": chars})
+    if record:
+        record("services", services)
     uart = {
         c["uuid"]: c["properties"]
         for s in services
@@ -24,7 +26,12 @@ async def inspect_profile(client):
     }
     if "write" not in uart.get(COMMAND, ()) or "notify" not in uart.get(NOTIFY, ()):
         raise ValueError("Unrecognised service layout")
-    name = bytes(await client.read_gatt_char(DEVICE_NAME)).decode("ascii")
+    if record:
+        record("read_attempt", DEVICE_NAME)
+    raw = bytes(await client.read_gatt_char(DEVICE_NAME))
+    if record:
+        record("read_response", raw.hex(), characteristic=DEVICE_NAME)
+    name = raw.decode("ascii")
     if not matches_name(name):
         raise ValueError("Unrecognised device name")
     return services
