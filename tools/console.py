@@ -11,7 +11,7 @@ from pathlib import Path
 
 from bleak import BleakError
 
-from custom_components.bodypedia.composition import report
+from custom_components.bodypedia.composition import FREQUENCIES, bridge_fields, report
 from custom_components.bodypedia.frames import is_reply
 
 from . import capture
@@ -64,6 +64,51 @@ def rows(path):
                 yield {"event": "incomplete_line", "data": None}
 
 
+def measurement_inputs(path):
+    """Group adjacent decoded readings, with no carry-over across attempts or errors."""
+    weight, bands, attempt = None, {}, None
+    for row in rows(path):
+        event, data = row["event"], row.get("data")
+        if attempt != row.get("attempt") or event in {
+            "start",
+            "connected",
+            "disconnected",
+            "error",
+            "incomplete_line",
+            "invalid_frame",
+            "impedance_error",
+            "history",
+            "end",
+        }:
+            weight, bands, attempt = None, {}, row.get("attempt")
+        if event == "history":
+            groups = {int(k): v for k, v in data["segments"].items()}
+            if data["weight"] > 0:
+                yield {
+                    "source": "history",
+                    "local_time": data["local_time"],
+                    **bridge_fields(data["weight"], groups),
+                }
+        elif event == "weight":
+            stable = data["stable_weight"] > 0
+            number = data["stable_weight"] if stable else data["weight"]
+            if weight != number:
+                bands = {}
+            weight = number
+            source = "stable" if stable else "current"
+        elif event == "impedance" and weight and weight > 0:
+            freq = data["frequency_khz"]
+            if freq not in FREQUENCIES:
+                bands = {}
+                continue
+            # The Android callback clears higher bands on each lower-band update.
+            bands = {k: v for k, v in bands.items() if k < freq}
+            bands[freq] = data["segments"]
+            if len(bands) == len(FREQUENCIES):
+                yield {"source": source, **bridge_fields(weight, bands)}
+                weight, bands = None, {}
+
+
 def summary(path):
     events = list(rows(path))
     counts = Counter(r["event"] for r in events)
@@ -86,6 +131,8 @@ def summary(path):
         outcome = events[-1]["data"]
     if not counts["connected"] and not counts["services"] and counts["error"]:
         outcome = "no connection"
+    if events and events[-1]["event"] in {"scan_start", "retry"}:
+        outcome = "scan pending"
     if counts["handshake_attempt"] and counts["notification"]:
         for row in events:
             if row["event"] == "notification":
@@ -98,6 +145,9 @@ def summary(path):
         outcome = "live unconfirmed"
     if "live" in replies:
         outcome = "live confirmed"
+    for row in events:
+        if row["event"] == "stage_timeout":
+            outcome = f"{row['data']} timeout"
     if counts["weight"]:
         outcome = "weight frames"
     if stable:
@@ -118,6 +168,8 @@ def summary(path):
             else None
         ),
         "reference": ref.get("value"),
+        "approximate": ref.get("approximate_value"),
+        "observation": ref.get("observation"),
         "unit": ref.get("unit"),
         "complete": bool(counts["end"] or counts["finished"]),
     }
@@ -134,6 +186,8 @@ def table(paths):
         first = next(rows(path), {})
         dt = datetime.fromtimestamp(first.get("time", path.stat().st_mtime))
         display = "-" if s["reference"] is None else f"{s['reference']} {s['unit']}"
+        if s["approximate"] is not None:
+            display = f"~{s['approximate']} {s['unit']}"
         stable = s["stable"] if s["stable"] is not None else "-"
         delta = "-" if s["numeric_delta"] is None else f"{s['numeric_delta']:+g}"
         print(
@@ -143,8 +197,9 @@ def table(paths):
         print("  No captures yet.")
 
 
-def reference(path, text):
-    match = re.fullmatch(r"(\d+(?:\.\d+)?)\s*(kg|lb|st)", text.strip().lower())
+def reference(path, text, observation=""):
+    text = text.strip().lower()
+    match = re.fullmatch(r"~?\s*(\d+(?:\.\d+)?)\s*(kg|lb|st)", text)
     if not match:
         raise ValueError("Enter the display value followed by kg, lb or st")
     value, unit = float(match[1]), match[2]
@@ -153,7 +208,8 @@ def reference(path, text):
     with path.with_suffix(".reference.json").open("x", encoding="utf8") as f:
         json.dump(
             {
-                "value": value,
+                ("approximate_value" if text.startswith("~") else "value"): value,
+                "observation": observation.strip(),
                 "unit": unit,
                 "source": "user_reported_display",
                 "capture": path.name,
@@ -209,15 +265,24 @@ def run_test(key, address):
         if summary(paths[0])["counts"].get("connected"):
             text = input("  Displayed value and unit, or Enter to skip > ").strip()
             if text:
-                reference(paths[0], text)
+                reference(paths[0], text, input("  Display behaviour (optional) > "))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--address")
     parser.add_argument("--list", action="store_true")
-    parser.add_argument("--report", type=Path, help="Local SDK response JSON")
+    offline = parser.add_mutually_exclusive_group()
+    offline.add_argument("--report", type=Path, help="Local SDK response JSON")
+    offline.add_argument(
+        "--inputs",
+        type=Path,
+        help="Inspect complete measurement groups from one JSONL capture",
+    )
     args = parser.parse_args()
+    if args.inputs:
+        print(json.dumps(list(measurement_inputs(args.inputs)), indent=2))
+        return
     if args.report:
         print(
             json.dumps(
@@ -246,11 +311,17 @@ def main():
                     raise ValueError("Unknown capture")
                 path = paths[num - 1]
                 if choice == "D":
+                    if note := summary(path)["observation"]:
+                        print("Display observation", note)
                     for row in rows(path):
                         print(json.dumps(row))
                     input("  Enter to return ")
                 else:
-                    reference(path, input("  Display value and unit > "))
+                    reference(
+                        path,
+                        input("  Display value and unit (~ for approximate) > "),
+                        input("  Display behaviour (optional) > "),
+                    )
         except (ValueError, OSError) as err:
             print("  ", err)
         except (EOFError, KeyboardInterrupt):

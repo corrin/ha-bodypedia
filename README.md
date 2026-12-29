@@ -20,7 +20,7 @@ The integration exposes session status, live and last stable numbers in unverifi
 
 From the checkout with Python 3.12+ and Bleak installed, run `python -m tools.console`. Use `--list` for a read-only summary. Select **D** to inspect events or **R** to store a displayed reading in a separate private file. Delta subtracts the display number from the decoded number without unit conversion. It stays blank unless there is exactly one distinct positive stable number and a display reference.
 
-For controlled comparisons start with delayed live entry (4). Record the displayed number and unit for each run. Repeat with a different load before assigning units. Change one startup option at a time. Clock sync changes device time, setup has unknown persistent effects and reading history may consume records. The console requires confirmation for these operations and body mode. It never escalates automatically.
+Record the displayed number and unit for each run. Prefix approximate readings with `~` to exclude them from comparisons. Include display behaviour in the optional note shown under **D**. Repeat with a different load before assigning units. Change one startup option at a time. Clock sync changes device time, setup has unknown persistent effects and reading history may consume records. The console requires confirmation for these operations and body mode. It never escalates automatically.
 
 ## Collect evidence
 
@@ -42,7 +42,7 @@ Run `python -m tools.capture ADDRESS --experiment --scan-timeout 90 --seconds 60
 
 The experiment skips the clock writes and an undocumented setup operation. Look for `experiment_summary` in the local recording. The stable count is a count of frames with positive stable values, not a count of weigh-ins. Values remain in SDK display units until checked against the scale.
 
-On hardware, immediate live entry received a GATT write acknowledgement after 41 ms but no application reply within the SDK's two-second window. The collector stopped before requesting weight. Use `--experiment --settle-ms 500` to test whether spacing the requests helps without changing the clock. This delay is an experimental variable. The app requests Android write type 1, while the observed characteristic advertises write with response. This is another possible difference.
+On hardware, immediate and 500 ms delayed live entry received GATT write acknowledgements after about 41 ms and 19 ms respectively. Neither received an application reply within the SDK's two-second window. Both stopped before requesting weight. The app requests Android write type 1, while the observed characteristic advertises write with response. This is another possible difference.
 
 ### Android SDK protocol notes
 
@@ -67,7 +67,9 @@ The SDK checks a leading AA, a trailing 55 and the XOR checksum before the trail
 
 ## Body composition
 
-The Android bridge assembles weight and five segments at 5, 50 and 250 kHz for Flutter's `onUploadRaw` event. The library's `composition.resource` maps these measurement fields. There is a separate path in the bundled ARM64 library `libnewweightsdk.so`. Its `uploadStatistic` prepares measurements, calls `BLERPC.curl` and passes parsed response integers to `getAnalysisDataByIntValues`. The DEX does not establish that the current Flutter app invokes this native path.
+The Android bridge assembles weight and five segments at 5, 50 and 250 kHz for Flutter's `onUploadRaw` event. Run `python -m tools.console --inputs captures/FILE.jsonl` to reconstruct the measurement portions of `detail` (p3 to p18) and `resource` (15 named readings). The console labels current-weight fallbacks, stable weights and history separately. A lower-frequency update clears higher frequencies. An empty list means there was no complete group. This operation stays offline.
+
+The APK verifier checks for the 15 named readings, two map names and three method names in both the Android DEX and Flutter ARM64 binary. Flutter also contains a versioned upload marker. There is a separate path in the bundled ARM64 library `libnewweightsdk.so`. Its `uploadStatistic` prepares measurements, calls `BLERPC.curl` and passes parsed response integers to `getAnalysisDataByIntValues`. String matches cannot establish whether the current Flutter app invokes this native path.
 
 In that routine, body fat starts at response index 20 divided by 10,000. Above 0.10 for SDK sex code 1 or 0.18 otherwise, it subtracts 0.02 from the fraction. Fat mass follows from weight times the adjusted fraction. The transformation from raw electrode readings to that response is unresolved.
 
@@ -77,7 +79,7 @@ To compare Python with a bounded section of the native arithmetic, run `uv run -
 
 ## Regression model
 
-Run `python -m unittest discover -s tests` with Bleak installed. The virtual scale tracks wake, sleep, connection, notification subscription and session state. It builds the initial reply from its own identity and responds before write completion. The default model acknowledges the live write without sending a notification, as observed. Tests opt into a hypothetical live reply and supply synthetic readings to exercise later stages. The model does not replay captures.
+Run `python -m unittest discover -s tests` with Bleak installed. The virtual scale tracks wake, sleep, connection, notification subscription and session state. It builds the initial reply from its own identity. Both notification orders relative to write completion have been observed on Windows and are covered by tests. The default model acknowledges the live write without sending a notification, as observed. Tests opt into a hypothetical live reply and supply synthetic readings to exercise later stages. The model does not replay captures.
 
 Use `python -m tests.ha_smoke` in a Home Assistant Core development environment to exercise entity creation, inspection and live timeout with virtual Bluetooth. Build the standalone `bodypedia_ble` library with `uv build --wheel`. The wheel and HA component share the same protocol sources.
 

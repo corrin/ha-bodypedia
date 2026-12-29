@@ -151,7 +151,7 @@ async def run(args, log):
 
         def record(event, data=None, *, attempt=attempt, **fields):
             nonlocal wrote_command
-            if event == "command_attempt":
+            if event in {"command_attempt", "handshake_attempt"}:
                 wrote_command = True
             log(event, data, attempt=attempt, **fields)
 
@@ -270,4 +270,7 @@ async def main(argv=None, *, on_open=None, observer=None):
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    try:
+        asyncio.run(main())
+    except (BleakError, OSError) as error:
+        raise SystemExit(f"Capture stopped ({type(error).__name__}): {error}") from None

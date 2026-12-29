@@ -13,9 +13,34 @@ import unicorn as u
 from elftools.elf.elffile import ELFFile
 from unicorn.arm64_const import UC_ARM64_REG_SP, UC_ARM64_REG_X29
 
-from custom_components.bodypedia.composition import report
+from custom_components.bodypedia.composition import (
+    FREQUENCIES,
+    SEGMENTS,
+    bridge_fields,
+    report,
+)
 
 APK_DIGEST = "f68e782606d03a9cc367233163d4f83af0fea1b100d9b0919b1f2adc1e297bf3"
+
+
+def verify_bridge(archive):
+    """Check for shared field names only. String presence cannot prove execution."""
+    groups = {freq: dict.fromkeys(SEGMENTS, 0) for freq in FREQUENCIES}
+    fields = bridge_fields(1, groups)
+    names = {
+        "onUploadRaw",
+        "uploadCurrentStatistic",
+        "uploadHistoryStatistic",
+        *fields,
+        *fields["resource"],
+    }
+    for entry in ("classes.dex", "lib/arm64-v8a/libapp.so"):
+        data = archive.read(entry)
+        expected = names | set(fields["detail"]) if entry.endswith(".dex") else names
+        missing = sorted(key for key in expected if key.encode("ascii") not in data)
+        if missing:
+            raise AssertionError((entry, missing))
+        print(f"{entry} contains {len(expected)} expected bridge strings")
 
 
 def verify(path):
@@ -25,6 +50,7 @@ def verify(path):
             "Unsupported APK build. Arithmetic offsets require the documented digest."
         )
     with ZipFile(BytesIO(data)) as archive:
+        verify_bridge(archive)
         elf = ELFFile(BytesIO(archive.read("lib/arm64-v8a/libnewweightsdk.so")))
     # Read-only code and constants, separate writable stack and parameter memory.
 

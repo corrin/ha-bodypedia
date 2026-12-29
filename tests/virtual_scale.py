@@ -1,5 +1,6 @@
 """Discovery and session model for the observed Bluetooth profile."""
 
+import asyncio
 from dataclasses import dataclass
 from functools import reduce
 from operator import xor
@@ -38,7 +39,8 @@ class Advertisement:
 
 
 class VirtualScale:
-    def __init__(self, suffix: str, *, assume_live_reply=False):
+    def __init__(self, suffix: str, *, assume_live_reply=False, reply_after_ack=False):
+        self.reply_after_ack = reply_after_ack
         self.assume_live_reply = assume_live_reply
         self.name = f"B_P_{suffix}"
         self.awake = False
@@ -156,12 +158,19 @@ class VirtualScale:
             return
         else:
             raise ValueError("Unexpected operation")
-        # The Windows capture shows the notification preceding write completion.
         header = b"\xaa" + bytes.fromhex(self.name[4:]) + b"\xaa\xbb\x07"
-        self.listener(
-            self.services[2].characteristics[0],
-            header + bytes([reduce(xor, header), 85]),
-        )
+        packet = header + bytes([reduce(xor, header), 85])
+        listener = self.listener
+        characteristic = self.services[2].characteristics[0]
+
+        def deliver():
+            if listener is self.listener and self.connected:
+                listener(characteristic, packet)
+
+        if self.reply_after_ack:
+            asyncio.get_running_loop().call_soon(deliver)
+        else:
+            deliver()
 
     @property
     def services(self):

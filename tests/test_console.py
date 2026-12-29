@@ -3,7 +3,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tools.console import reference, sessions, summary
+from custom_components.bodypedia.measurements import SEGMENTS
+from tools.console import measurement_inputs, reference, sessions, summary
 
 
 class ConsoleTest(unittest.TestCase):
@@ -42,6 +43,67 @@ class ConsoleTest(unittest.TestCase):
         self.assertEqual(summary(self.path)["numeric_delta"], 0.1)
         self.event("weight", {"stable_weight": 12.2})
         self.assertIsNone(summary(self.path)["numeric_delta"])
+
+    def band(self, freq):
+        self.event(
+            "impedance",
+            {
+                "frequency_khz": freq,
+                "segments": {name: freq + i for i, name in enumerate(SEGMENTS)},
+            },
+        )
+
+    def test_bridge_fields_and_order(self):
+        self.event("weight", {"stable_weight": 12, "weight": 11})
+        for freq in (50, 5, 250):
+            self.band(freq)
+        self.assertEqual(list(measurement_inputs(self.path)), [])
+        for freq in (50, 50, 250):
+            self.band(freq)
+        (group,) = measurement_inputs(self.path)
+        self.assertEqual(group["source"], "stable")
+        self.assertEqual(
+            list(group["detail"].values()),
+            [120, 6, 5, 9, 8, 7, 51, 50, 54, 53, 52, 251, 250, 254, 253, 252],
+        )
+        self.assertEqual(group["resource"]["ll_250k_r"], 252)
+        self.assertEqual(len(group["resource"]), 15)
+
+    def test_separate_measurements(self):
+        self.event("weight", {"stable_weight": 0, "weight": 11})
+        self.band(5)
+        self.event("disconnected", None)
+        self.event("weight", {"stable_weight": 0, "weight": 11})
+        self.band(50)
+        self.band(250)
+        self.assertEqual(list(measurement_inputs(self.path)), [])
+        self.band(5)
+        self.band(50)
+        self.band(250)
+        (group,) = measurement_inputs(self.path)
+        self.assertEqual(group["source"], "current")
+        self.assertEqual(group["detail"]["p3"], 110)
+
+    def test_history_input(self):
+        groups = {str(f): dict.fromkeys(SEGMENTS, f) for f in [5, 50, 250]}
+        self.event(
+            "history", {"weight": 15, "local_time": "sample", "segments": groups}
+        )
+        (record,) = measurement_inputs(self.path)
+        self.assertEqual(record["source"], "history")
+        self.assertEqual(record["detail"]["p18"], 250)
+
+    def test_timeout_phase(self):
+        self.event("stage_timeout", "date")
+        self.assertEqual(summary(self.path)["outcome"], "date timeout")
+
+    def test_approximate_is_excluded_from_delta(self):
+        self.event("weight", {"stable_weight": 10.1})
+        reference(self.path, "~10 kg", "flashing")
+        result = summary(self.path)
+        self.assertEqual(result["approximate"], 10)
+        self.assertEqual(result["observation"], "flashing")
+        self.assertIsNone(result["numeric_delta"])
 
     def test_interrupted(self):
         self.path.write_text('{"event":', encoding="utf8")

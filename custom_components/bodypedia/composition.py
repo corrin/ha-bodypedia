@@ -33,6 +33,14 @@ def resource(weight: float, bands: dict):
     return result
 
 
+def bridge_fields(weight: float, bands: dict):
+    """Measurement-only portion of WeightSdk2Plugin's onUploadRaw event."""
+    named = resource(weight, bands)
+    detail = {"p3": named.pop("p3")}
+    detail.update({f"p{i}": value for i, value in enumerate(named.values(), 4)})
+    return {"detail": detail, "resource": named}
+
+
 def report(*, values: Sequence[int], weight_kg: float, height_cm: int, sex_code: int):
     """Reconstruct numeric fields from the SDK's parsedValues array.
 

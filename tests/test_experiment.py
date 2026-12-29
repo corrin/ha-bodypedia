@@ -45,6 +45,15 @@ class ExperimentTests(IsolatedAsyncioTestCase):
         await self.session.send("keepalive", self.session.requests.live())
         self.assertTrue(self.scale.weighing)
 
+    async def test_reply_after_write_ack(self):
+        self.scale.reply_after_ack = True
+        await self.session.run(0)
+        names = [e for e, _, _ in self.events]
+        self.assertLess(
+            names.index("command_acknowledged"), names.index("session_reply")
+        )
+        self.assertTrue(self.scale.weighing)
+
     async def test_wrong_identity_cannot_advance(self):
         self.session.serial = bytes(4)
 
@@ -98,6 +107,16 @@ class ExperimentTests(IsolatedAsyncioTestCase):
         self.assertEqual(
             [d for e, d, _ in self.events if e == "experiment_summary"], ["deadline"]
         )
+
+    async def test_handshake_write_failure_stops_retries(self):
+        async def fail_write(args, record):
+            record("handshake_attempt", "example")
+            raise ConnectionError("lost during write")
+
+        with patch("tools.capture.capture", side_effect=fail_write) as capture:
+            with self.assertRaises(ConnectionError):
+                await run(SimpleNamespace(attempts=3), self.session.record)
+            capture.assert_awaited_once()
 
     async def test_live_write_ack_without_notification_matches_capture(self):
         self.scale.assume_live_reply = False
