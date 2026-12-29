@@ -1,5 +1,6 @@
 """Boundary checks with synthetic SDK structures, never personal recordings."""
 
+import asyncio
 from functools import reduce
 from operator import xor
 from struct import pack
@@ -52,6 +53,28 @@ class Tests(IsolatedAsyncioTestCase):
             event, data = decode(frame(bytes([5, 1, 1]) + bytes(23) + bytes([state])))
             self.assertEqual(event, expected)
             self.assertNotIn("segments", data)
+
+    async def test_body_request_on_asynchronous_stability(self):
+        self.scale.assume_live_reply = False
+        async with asyncio.timeout(0.5):
+            async with asyncio.TaskGroup() as group:
+                group.create_task(self.client.run(60, sync_clock=True, body=True))
+                while not self.scale.weighing:
+                    await asyncio.sleep(0)
+                self.assertFalse(self.scale.body)
+                self.scale.set_load(123)
+                while not self.scale.body:
+                    await asyncio.sleep(0)
+                self.client.disconnect()
+        self.assertEqual(
+            [v for k, v in self.events if k == "command_acknowledged"],
+            ["hello", "date", "time", "live", "weigh", "body", "body_parameter"],
+        )
+
+    def test_android_body_parameter(self):
+        packet = self.client.requests.body_parameter()
+        decoded = bytes(v ^ 0xA5 for v in packet)
+        self.assertEqual(decoded[:6], pack(">BBBBH", 170, 6, 3, 0, 8960))
 
     async def test_manual_body_session(self):
         self.scale.live_samples = [frame(pack(">BBiiiB", 1, 0, 20, 120, 121, 0))]

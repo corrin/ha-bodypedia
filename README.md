@@ -46,6 +46,12 @@ With clock sync enabled, the scale sent identical valid replies at hello, date, 
 
 On hardware, immediate and 500 ms delayed live entry received GATT write acknowledgements after about 41 ms and 19 ms respectively. Neither received an application reply within the SDK's two-second window. Both stopped before requesting weight. The app requests Android write type 1, while the observed characteristic advertises write with response. This is another possible difference.
 
+### Body-mode experiment
+
+Console mode 7 uses the clock-synced weight sequence. It sends one body request when the first positive stable weight arrives and sends the parameter after the write acknowledgement. The Android `setBodyMode` handler calls `BLEDevice.p()`, whose success callback invokes `q(0, 8960)`. This produces parameter bytes `00 23 00`. The exact trigger in Flutter and the meaning of the parameter remain unverified. The SDK can reissue body mode on error. The experiment omits automatic repeats to distinguish the first response.
+
+Compare the display progress with the first nonzero progress frame, the frequency sequence, and any error code. A complete set of three bands permits reconstruction of the app's measurement inputs. It cannot establish the body fat calculation on its own.
+
 ### Android SDK protocol notes
 
 These are logical command bytes before transport encoding. The table follows the Android Bluetooth callbacks in `com.xxq.weightsdk.BLEDevice` and the Flutter bridge. The experiment column describes `--experiment` without additional flags.

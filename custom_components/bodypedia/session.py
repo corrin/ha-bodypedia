@@ -168,7 +168,11 @@ class Experiment:
                 if remaining <= 0:
                     break
                 try:
-                    wake = self.stable_seen if stop_on_stable else self.disconnected
+                    wake = (
+                        self.stable_seen
+                        if stop_on_stable or body
+                        else self.disconnected
+                    )
                     await asyncio.wait_for(wake.wait(), min(1, remaining))
                 except TimeoutError:
                     now = loop.time()
