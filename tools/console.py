@@ -1,0 +1,261 @@
+"""Local test console for one scale. No network listener or cloud client."""
+
+import argparse
+import asyncio
+import json
+import math
+import re
+from collections import Counter
+from datetime import datetime
+from pathlib import Path
+
+from bleak import BleakError
+
+from custom_components.bodypedia.composition import report
+from custom_components.bodypedia.frames import is_reply
+
+from . import capture
+
+# Each preset is an independent experiment. No automatic escalation to writes.
+MODES = {
+    "1": ("Listen only", [], ""),
+    "2": ("Handshake", ["--handshake"], ""),
+    "3": ("Immediate live entry", ["--experiment"], ""),
+    "4": ("Delayed live entry", ["--experiment", "--settle-ms", "500"], ""),
+    "5": (
+        "Sync clock and enter live mode",
+        ["--experiment", "--sync-clock"],
+        "Sets the clock on the scale.",
+    ),
+    "6": (
+        "Android startup",
+        ["--experiment", "--sync-clock", "--setup"],
+        "Sets the clock and sends a setup command with unknown persistent effects.",
+    ),
+    "7": (
+        "Body mode",
+        ["--experiment", "--body"],
+        "Requests bioimpedance after stable weight. Follow the scale manual.",
+    ),
+    "8": (
+        "First offline record",
+        ["--experiment", "--history-count", "1"],
+        "Whether the scale consumes history on read is unknown.",
+    ),
+}
+
+
+def sessions(folder):
+    return sorted(
+        [*folder.glob("scale-*.jsonl"), *(folder / "original").glob("scale-*.jsonl")],
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+
+
+def rows(path):
+    with path.open(encoding="utf8") as stream:
+        for line in stream:
+            try:
+                row = json.loads(line)
+                if isinstance(row, dict) and "event" in row:
+                    yield row
+            except json.JSONDecodeError:
+                yield {"event": "incomplete_line", "data": None}
+
+
+def summary(path):
+    events = list(rows(path))
+    counts = Counter(r["event"] for r in events)
+    config = next((r["data"] for r in events if r["event"] == "start"), {})
+    ref_path = path.with_suffix(".reference.json")
+    ref = json.loads(ref_path.read_text(encoding="utf8")) if ref_path.exists() else {}
+    if ref.get("capture", path.name) != path.name:
+        ref = {}
+    replies = [r["data"] for r in events if r["event"] == "session_reply"]
+    commands = [r["command"] for r in events if r["event"] == "command_attempt"]
+    stable = [
+        r["data"]["stable_weight"]
+        for r in events
+        if r["event"] == "weight" and r["data"]["stable_weight"] > 0
+    ]
+    outcome = "incomplete"
+    if counts["finished"]:
+        outcome = "ended"
+    if counts["end"] and events[-1]["event"] == "end":
+        outcome = events[-1]["data"]
+    if not counts["connected"] and not counts["services"] and counts["error"]:
+        outcome = "no connection"
+    if counts["handshake_attempt"] and counts["notification"]:
+        for row in events:
+            if row["event"] == "notification":
+                packet = bytes.fromhex(row["data"])
+                if is_reply(packet, packet[1:5]):
+                    outcome = "reply format OK"
+    if "hello" in replies:
+        outcome = "hello confirmed"
+    if "live" in commands and "live" not in replies:
+        outcome = "live unconfirmed"
+    if "live" in replies:
+        outcome = "live confirmed"
+    if counts["weight"]:
+        outcome = "weight frames"
+    if stable:
+        outcome = "stable value"
+    if counts["history"]:
+        outcome = "history received"
+    return {
+        "file": path.name,
+        "outcome": outcome,
+        "delay_ms": config.get("settle_ms", 0),
+        "commands": commands,
+        "replies": replies,
+        "counts": dict(counts),
+        "stable": stable[-1] if stable else None,
+        "numeric_delta": (
+            round(stable[-1] - ref["value"], 4)
+            if len(set(stable)) == 1 and ref.get("value") is not None
+            else None
+        ),
+        "reference": ref.get("value"),
+        "unit": ref.get("unit"),
+        "complete": bool(counts["end"] or counts["finished"]),
+    }
+
+
+def table(paths):
+    print("\n  BODY PEDIA    /    PRIVATE CAPTURE LOG")
+    print(
+        "  #   Local start         Delay     RX   Result                 Stable    Display     Delta"
+    )
+    print("  " + "-" * 88)
+    for index, path in enumerate(paths, 1):
+        s = summary(path)
+        first = next(rows(path), {})
+        dt = datetime.fromtimestamp(first.get("time", path.stat().st_mtime))
+        display = "-" if s["reference"] is None else f"{s['reference']} {s['unit']}"
+        stable = s["stable"] if s["stable"] is not None else "-"
+        delta = "-" if s["numeric_delta"] is None else f"{s['numeric_delta']:+g}"
+        print(
+            f"{index:3}   {dt:%Y-%m-%d %H:%M}   {s['delay_ms']:4}ms {s['counts'].get('notification', 0):5}   {s['outcome']:<21} {stable:>7}    {display:<10} {delta:>5}"
+        )
+    if not paths:
+        print("  No captures yet.")
+
+
+def reference(path, text):
+    match = re.fullmatch(r"(\d+(?:\.\d+)?)\s*(kg|lb|st)", text.strip().lower())
+    if not match:
+        raise ValueError("Enter the display value followed by kg, lb or st")
+    value, unit = float(match[1]), match[2]
+    if not math.isfinite(value) or value <= 0 or unit not in ("kg", "lb", "st"):
+        raise ValueError("Expected a positive displayed value and kg, lb or st")
+    with path.with_suffix(".reference.json").open("x", encoding="utf8") as f:
+        json.dump(
+            {
+                "value": value,
+                "unit": unit,
+                "source": "user_reported_display",
+                "capture": path.name,
+            },
+            f,
+        )
+
+
+def observe(event, data, **fields):
+    if event in {
+        "advertisement",
+        "services",
+        "read_response",
+        "start",
+        "live_frame",
+        "history_frame",
+    }:
+        return
+    if event == "notification":
+        data = f"{len(data) // 2} bytes"
+    if event == "command_attempt":
+        data = fields["command"]
+    if event == "experiment_summary":
+        data = f"{data} / {fields['readings']} weight frames"
+    print(
+        f"  {datetime.now():%H:%M:%S}  {event:25} {data if data is not None else ''}",
+        flush=True,
+    )
+
+
+def run_test(key, address):
+    title, options, warning = MODES[key]
+    if not address:
+        address = input("  Confirmed Bluetooth address > ").strip()
+    if not re.fullmatch(r"(?:[a-fA-F0-9]{2}:){5}[a-fA-F0-9]{2}", address):
+        raise ValueError("Expected a Bluetooth address")
+    if warning and input(f"  {warning} Type YES to proceed > ") != "YES":
+        return
+    print(f"  {title}  /  Wake the scale once. Ctrl+C stops capture.")
+    paths = []
+    try:
+        asyncio.run(
+            capture.main(
+                [address, "--scan-timeout", "90", "--attempts", "2", *options],
+                on_open=paths.append,
+                observer=observe,
+            )
+        )
+    except (BleakError, OSError, KeyboardInterrupt) as exc:
+        print("  Capture stopped", type(exc).__name__, str(exc))
+    if paths:
+        table(paths)
+        if summary(paths[0])["counts"].get("connected"):
+            text = input("  Displayed value and unit, or Enter to skip > ").strip()
+            if text:
+                reference(paths[0], text)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--address")
+    parser.add_argument("--list", action="store_true")
+    parser.add_argument("--report", type=Path, help="Local SDK response JSON")
+    args = parser.parse_args()
+    if args.report:
+        print(
+            json.dumps(
+                report(**json.loads(args.report.read_text(encoding="utf8"))), indent=2
+            )
+        )
+        return
+    while True:
+        paths = sessions(capture.ARCHIVE)
+        table(paths)
+        if args.list:
+            return
+        print()
+        for key, (name, _, warning) in MODES.items():
+            print(f"  {key}   {name}" + ("  [confirm]" if warning else ""))
+        print("  D   Event detail    R   Add display reference    Q   Quit")
+        try:
+            choice = input("  Select > ").strip().upper()
+            if choice == "Q":
+                return
+            if choice in MODES:
+                run_test(choice, args.address)
+            elif choice in {"R", "D"}:
+                num = int(input("  Capture number > "))
+                if not 1 <= num <= len(paths):
+                    raise ValueError("Unknown capture")
+                path = paths[num - 1]
+                if choice == "D":
+                    for row in rows(path):
+                        print(json.dumps(row))
+                    input("  Enter to return ")
+                else:
+                    reference(path, input("  Display value and unit > "))
+        except (ValueError, OSError) as err:
+            print("  ", err)
+        except (EOFError, KeyboardInterrupt):
+            return
+
+
+if __name__ == "__main__":
+    main()

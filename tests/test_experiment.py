@@ -10,8 +10,8 @@ from virtual_scale import VirtualScale
 
 from custom_components.bodypedia.frames import LiveFrames, Requests, is_reply
 from custom_components.bodypedia.protocol import COMMAND, NOTIFY, inspect_profile
+from custom_components.bodypedia.session import Experiment
 from tools.capture import run
-from tools.experiment import Experiment
 
 
 class ExperimentTests(IsolatedAsyncioTestCase):

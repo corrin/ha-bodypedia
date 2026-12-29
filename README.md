@@ -1,18 +1,26 @@
 # BodyPedia for Home Assistant
 
-Experimental Bluetooth discovery and service inspection. Tested against one physical scale from Windows. Home Assistant setup on hardware and measurement decoding are unverified.
+Experimental Home Assistant integration, Python library and local test console. A physical scale on Windows confirmed discovery, the UART profile and the opening handshake. Live entry timed out. Weight, impedance, history and composition remain unverified on hardware. Treat every app-derived interpretation as a hypothesis.
 
 ## What the scale exposes
 
 A passive scanner received `02 01 06 05 12 20 00 40 00`. These flags and connection parameters alone cannot identify a scale. Active scanning returned a name beginning with `B_P_` followed by eight hexadecimal digits. The same name was readable through Device Name (2A00).
 
-The observed GATT database includes Generic Access, Generic Attribute and the Nordic UART service `6e400001-b5a3-f393-e0a9-e50e24dcca9e`. Characteristic 0002 accepts writes and 0003 supports notifications. No standard weight or body composition service appeared. The integration sends no application commands.
+The observed GATT database includes Generic Access, Generic Attribute and the Nordic UART service `6e400001-b5a3-f393-e0a9-e50e24dcca9e`. Characteristic 0002 accepts writes and 0003 supports notifications. No standard weight or body composition service appeared.
 
 ## Use
 
 Copy `custom_components/bodypedia` to the Home Assistant configuration directory under `custom_components`, restart Home Assistant and open Settings → Devices & services. Confirm a discovered candidate only after checking its identity. With passive proxies, enter a verified Bluetooth address manually while the scale is awake.
 
-Press **Inspect Bluetooth services** to connect and check the profile. Download the integration diagnostics for the last successful service list. It lives in memory until reload. There are no measurement entities yet.
+**Inspect Bluetooth services** checks the profile without application writes. **Measure weight** attempts a session with a 500 ms delay before live entry. **Measure on wake** enables automatic attempts after a gap of over 30 seconds between advertisements. It starts off on every reload. These operations do not set the clock, change units, request history or initiate body mode.
+
+The integration exposes session status, live and last stable numbers in unverified SDK units, and 15 raw segment sensors disabled by default. HA can record sensor states. Diagnostic downloads contain services and session summaries. Use the local console for packet logging. Keep a single Bluetooth client active during tests.
+
+## Local console
+
+From the checkout with Python 3.12+ and Bleak installed, run `python -m tools.console`. Use `--list` for a read-only summary. Select **D** to inspect events or **R** to store a displayed reading in a separate private file. Delta subtracts the display number from the decoded number without unit conversion. It stays blank unless there is exactly one distinct positive stable number and a display reference.
+
+For controlled comparisons start with delayed live entry (4). Record the displayed number and unit for each run. Repeat with a different load before assigning units. Change one startup option at a time. Clock sync changes device time, setup has unknown persistent effects and reading history may consume records. The console requires confirmation for these operations and body mode. It never escalates automatically.
 
 ## Collect evidence
 
@@ -57,9 +65,21 @@ The SDK checks a leading AA, a trailing 55 and the XOR checksum before the trail
 * Type 5 carries a frequency code at offset 3 and unsigned 16-bit fields at 8, 10, 12, 14 and 24 for left hand, right hand, left leg, right leg and trunk. Bytes 26 and 27 indicate progress and state. The app builds an upload payload from three sets of readings plus weight. This does not establish a local body composition formula.
 * Offline type 8 spans 50 bytes. Offsets 2–7 hold the year since 2000, month, day, hour, minute and second. Divide the big-endian integer at offset 8 by ten. Three five-segment groups begin at offsets 12, 22 and 32. The app passes a count to the history reader and waits for each record before requesting the next. Whether retrieval consumes a record is unverified.
 
+## Body composition
+
+The Android bridge assembles weight and five segments at 5, 50 and 250 kHz for Flutter's `onUploadRaw` event. The library's `composition.resource` maps these measurement fields. There is a separate path in the bundled ARM64 library `libnewweightsdk.so`. Its `uploadStatistic` prepares measurements, calls `BLERPC.curl` and passes parsed response integers to `getAnalysisDataByIntValues`. The DEX does not establish that the current Flutter app invokes this native path.
+
+In that routine, body fat starts at response index 20 divided by 10,000. Above 0.10 for SDK sex code 1 or 0.18 otherwise, it subtracts 0.02 from the fraction. Fat mass follows from weight times the adjusted fraction. The transformation from raw electrode readings to that response is unresolved.
+
+Run `python -m tools.console --report captures/response.json` with a private JSON object containing `values` (at least 65 signed 32-bit parsed response integers), `weight_kg`, `height_cm` (integer) and `sex_code` (integer). This offline report includes estimates for fat, lean mass, water, muscle, minerals, circumferences and other SDK fields. No cloud request is made. Raw BLE frames alone cannot produce this report. HA does not publish these estimates.
+
+To compare Python with a bounded section of the native arithmetic, run `uv run --no-project --with unicorn --with pyelftools python -m tools.verify_native PATH_TO_APK`. The verifier pins the [manufacturer's bodypedia1110.apk](https://www.lightmove.tech/download/bodypedia1110.apk) to SHA-256 `f68e782606d03a9cc367233163d4f83af0fea1b100d9b0919b1f2adc1e297bf3`. It checks 19 intermediate values across 120 synthetic inputs. This checks arithmetic only. Field names, units, agreement with current app reports and accuracy on people remain unverified.
+
 ## Regression model
 
-Run `python -m unittest discover -s tests` with Bleak installed. The virtual scale tracks wake, sleep, connection, notification subscription and session state. It builds the initial reply from its own identity and responds before write completion. The default model acknowledges the live write without sending a notification, as observed. Tests can opt into a hypothetical successful live reply to exercise subsequent control flow. The model does not invent measurements.
+Run `python -m unittest discover -s tests` with Bleak installed. The virtual scale tracks wake, sleep, connection, notification subscription and session state. It builds the initial reply from its own identity and responds before write completion. The default model acknowledges the live write without sending a notification, as observed. Tests opt into a hypothetical live reply and supply synthetic readings to exercise later stages. The model does not replay captures.
+
+Use `python -m tests.ha_smoke` in a Home Assistant Core development environment to exercise entity creation, inspection and live timeout with virtual Bluetooth. Build the standalone `bodypedia_ble` library with `uv build --wheel`. The wheel and HA component share the same protocol sources.
 
 ## Related work
 

@@ -1,12 +1,25 @@
 """Local Bluetooth inspection for BodyPedia scales."""
 
 DOMAIN = "bodypedia"
-PLATFORMS = ["button"]
+PLATFORMS = ["button", "sensor", "switch"]
 
 
 async def async_setup_entry(hass, entry):
-    entry.runtime_data = {}
+    from homeassistant.components import bluetooth
+
+    from .runtime import ScaleRuntime
+
+    runtime = entry.runtime_data = ScaleRuntime(hass, entry)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    entry.async_on_unload(
+        bluetooth.async_register_callback(
+            hass,
+            runtime.advertisement,
+            {"address": runtime.address, "connectable": True},
+            bluetooth.BluetoothScanningMode.PASSIVE,
+            replay=bluetooth.BluetoothCallbackReplay.DISABLED,
+        )
+    )
     return True
 
 

@@ -15,7 +15,7 @@ from bleak import BleakClient, BleakError, BleakScanner
 from custom_components.bodypedia.discovery import matches_name
 from custom_components.bodypedia.frames import handshake
 from custom_components.bodypedia.protocol import COMMAND, NOTIFY, inspect_profile
-from tools.experiment import Experiment
+from custom_components.bodypedia.session import Experiment
 
 ARCHIVE = Path(__file__).resolve().parents[1] / "captures"
 
@@ -107,7 +107,15 @@ async def capture(args, record):
         await client.start_notify(NOTIFY, receive)
         record("subscribed", True, characteristic=NOTIFY)
         if experiment:
-            await experiment.run(args.seconds, settle_ms=args.settle_ms)
+            await experiment.run(
+                args.seconds,
+                settle_ms=args.settle_ms,
+                **{
+                    key: getattr(args, key)
+                    for key in ("sync_clock", "setup", "history_count", "unit", "body")
+                    if getattr(args, key, None)
+                },
+            )
             if client.is_connected:
                 record("unsubscribe_attempt", NOTIFY)
                 await client.stop_notify(NOTIFY)
@@ -176,12 +184,35 @@ def positive(value):
     return int(value)
 
 
-async def main():
+async def main(argv=None, *, on_open=None, observer=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("address", type=str.upper)
     parser.add_argument("--seconds", type=positive, default=60)
     parser.add_argument("--scan-timeout", type=positive, default=35)
     parser.add_argument("--attempts", type=positive, default=3)
+    parser.add_argument(
+        "--sync-clock",
+        action="store_true",
+        help="Set scale date and time from this computer",
+    )
+    parser.add_argument(
+        "--setup",
+        action="store_true",
+        help="Send the undocumented Android setup command. Effects unknown.",
+    )
+    extra = parser.add_mutually_exclusive_group()
+    extra.add_argument(
+        "--history-count",
+        type=positive,
+        default=0,
+        help="Fetch this many records from index zero. Consumption unverified.",
+    )
+    extra.add_argument(
+        "--unit", type=int, choices=(1, 2), help="Write an SDK unit code to the scale"
+    )
+    extra.add_argument(
+        "--body", action="store_true", help="Request body mode after stable weight"
+    )
     parser.add_argument(
         "--settle-ms",
         type=positive,
@@ -199,15 +230,34 @@ async def main():
         action="store_true",
         help="Send the SDK session request after subscribing",
     )
-    args = parser.parse_args()
-    if args.settle_ms and not args.experiment:
-        parser.error("--settle-ms requires --experiment")
+    args = parser.parse_args(argv)
+    if (
+        args.settle_ms
+        or args.sync_clock
+        or args.setup
+        or args.history_count
+        or args.unit
+        or args.body
+    ) and not args.experiment:
+        parser.error("Session options require --experiment")
+    if args.history_count > 100 or (
+        args.history_count and (args.sync_clock or args.setup or args.settle_ms)
+    ):
+        parser.error("History requires a separate session of up to 100 records")
     ARCHIVE.mkdir(exist_ok=True)
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     path = ARCHIVE / f"scale-{stamp}-{uuid4().hex[:10]}.jsonl"
     with path.open("x", encoding="utf-8") as stream:
         print(path, flush=True)
-        log = Recorder(stream)
+        if on_open:
+            on_open(path)
+        recorder = Recorder(stream)
+
+        def log(event, data=None, **fields):
+            recorder(event, data, **fields)
+            if observer:
+                observer(event, data, **fields)
+
         try:
             await run(args, log)
         except asyncio.CancelledError:

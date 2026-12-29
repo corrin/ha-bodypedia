@@ -47,6 +47,12 @@ class VirtualScale:
         self.session = None
         self.live = False
         self.weighing = False
+        self.records = []
+        self.live_samples = []
+        self.clock = {}
+        self.unit = None
+        self.body = False
+        self.setup = False
 
     def wake(self):
         self.awake = True
@@ -70,6 +76,16 @@ class VirtualScale:
         self.session = None
         self.live = False
         self.weighing = False
+        self.setup = self.body = False
+
+    def emit(self, frame, mask):
+        if reduce(xor, frame[:-1]) or frame[-1] != 85:
+            raise ValueError("Invalid model fixture")
+        for offset in range(0, len(frame), 10):
+            self.listener(
+                self.services[2].characteristics[0],
+                bytes(x ^ mask for x in frame[offset : offset + 10]),
+            )
 
     @property
     def is_connected(self):
@@ -100,7 +116,33 @@ class VirtualScale:
         token = packet[3:6]
         if op == b"\x09\x01" and mask == 0xB7 and self.session is None:
             self.session = token
-        elif self.session is None or token != self.session:
+        elif self.session is None:
+            raise ValueError("Wrong session")
+        elif op in (b"\x08\x01", b"\x08\x02", b"\x09\x04"):
+            if mask != 0xB7 ^ (self.session[0] & 240) ^ (self.session[2] & 15):
+                raise ValueError("Wrong control encoding")
+            if op[0] == 9:
+                if token[0] < len(self.records):
+                    self.emit(self.records[token[0]], mask)
+                return
+            self.clock[op[1]] = token
+        elif (
+            self.live
+            and mask == 165
+            and op in (b"\x06\x02", b"\x07\x01", b"\x05\x02", b"\x06\x03")
+        ):
+            if op[0] == 7:
+                self.unit = token[1]
+            elif op[0] == 5:
+                self.body = True
+            elif op[1] == 2:
+                self.setup = True
+            else:
+                for frame in self.live_samples:
+                    if frame[1] == 5:
+                        self.emit(frame, mask)
+            return
+        elif token != self.session:
             raise ValueError("Wrong session")
         elif op == b"\x09\x02" and mask == 0xB7 ^ (token[0] & 240) ^ (token[2] & 15):
             if not self.assume_live_reply:
@@ -108,6 +150,9 @@ class VirtualScale:
             self.live = True
         elif op == b"\x01\x00" and self.live and mask == 0xA5:
             self.weighing = True
+            for frame in self.live_samples:
+                if frame[1] in (1, 2):
+                    self.emit(frame, mask)
             return
         else:
             raise ValueError("Unexpected operation")

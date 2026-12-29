@@ -6,3 +6,11 @@ __pycache__/
 captures/
 .env
 secrets*
+*.apk
+*.dex
+*.so
+*.jsonl
+*.reference.json
+dist/
+build/
+*.egg-info/

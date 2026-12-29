@@ -1,16 +1,16 @@
 """A bounded, single-connection experiment using the SDK's live weight path."""
 
 import asyncio
-from dataclasses import asdict
+from datetime import datetime
 from secrets import token_bytes
 
-from custom_components.bodypedia.frames import (
+from .frames import (
     LiveFrames,
     Requests,
     is_reply,
-    parse_weight_fields,
 )
-from custom_components.bodypedia.protocol import COMMAND
+from .measurements import decode
+from .protocol import COMMAND
 
 
 class Experiment:
@@ -27,28 +27,50 @@ class Experiment:
         self.stable = 0
         self.keepalives = 0
         self.last_rx = self.last_tx = 0.0
+        self.history_received = asyncio.Event()
+        self.records = 0
 
     def disconnect(self):
         self.disconnected.set()
         self.reply.set()
+        self.history_received.set()
 
     def receive(self, packet):
         self.last_rx = asyncio.get_running_loop().time()
         if is_reply(packet, self.serial):
             self.record("session_reply", self.stage, info=packet[7])
-            if self.stage in {"hello", "live"}:
+            if self.stage in {"hello", "live", "date", "time"}:
                 self.reply.set()
             return
-        if self.stage not in {"live", "weigh", "listening"}:
+        if self.stage not in {
+            "live",
+            "setup",
+            "weigh",
+            "listening",
+            "history",
+            "body",
+            "units",
+        }:
             self.record("unexpected_packet", self.stage)
             return
         for frame in self.frames.feed(packet):
-            self.record("live_frame", frame.hex(), message_type=frame[1])
-            if frame[1] in (1, 2):
-                weight = parse_weight_fields(frame)
+            self.record(
+                "history_frame" if len(frame) == 50 else "live_frame",
+                frame.hex(),
+                message_type=frame[1],
+            )
+            try:
+                event, data = decode(frame)
+            except ValueError as err:
+                self.record("invalid_frame", str(err))
+                continue
+            self.record(event, data)
+            if event == "weight":
                 self.readings += 1
-                self.stable += int(weight.stable_weight > 0)
-                self.record("weight", asdict(weight))
+                self.stable += int(data["stable_weight"] > 0)
+            elif event == "history" and not self.history_received.is_set():
+                self.records += 1
+                self.history_received.set()
 
     async def send(self, command, packet, *, expect_reply=False):
         if self.disconnected.is_set() or not self.client.is_connected:
@@ -67,28 +89,70 @@ class Experiment:
                 if self.disconnected.is_set():
                     raise ConnectionError("Disconnected waiting for a session reply")
 
-    async def run(self, seconds, *, settle_ms=0):
+    async def run(
+        self,
+        seconds,
+        *,
+        settle_ms=0,
+        sync_clock=False,
+        setup=False,
+        history_count=0,
+        body=False,
+        unit=None,
+    ):
+        if not 0 <= history_count <= 100 or (
+            history_count and (body or unit or setup or sync_clock)
+        ):
+            raise ValueError("History requires a separate session of up to 100 records")
+        if unit is not None and (body or unit not in (1, 2)):
+            raise ValueError("Expected one valid unit code without body mode")
         status = "incomplete"
         try:
             self.stage = "hello"
             await self.send("hello", self.requests.hello(), expect_reply=True)
+            if history_count:
+                self.stage = "history"
+                self.frames = self.requests.history_stream()
+                for index in range(history_count):
+                    self.history_received.clear()
+                    self.record("record_index", index)
+                    await self.send("history", self.requests.history(index))
+                    await asyncio.wait_for(self.history_received.wait(), 2)
+                    if self.disconnected.is_set():
+                        raise ConnectionError("Disconnected reading history")
+                status = "history_complete"
+                return
+            if sync_clock:
+                for phase, request in zip(
+                    ("date", "time"), self.requests.clock(datetime.now()), strict=True
+                ):
+                    self.stage = phase
+                    await self.send(phase, request, expect_reply=True)
             if settle_ms:
                 self.stage = "settling"
                 self.record("settle_ms", settle_ms)
                 await asyncio.sleep(settle_ms / 1000)
             self.stage = "live"
             await self.send("live", self.requests.live(), expect_reply=True)
+            if setup:
+                self.stage = "setup"
+                await self.send("setup", self.requests.setup())
+            if unit is not None:
+                self.stage = "units"
+                await self.send("units", self.requests.unit(unit))
             self.stage = "weigh"
             await self.send("weigh", self.requests.weigh())
             self.stage = "listening"
             self.record("ready", seconds)
-            print(
-                "Weight request acknowledged. Record the displayed value and unit.",
-                flush=True,
-            )
             loop = asyncio.get_running_loop()
             deadline = loop.time() + seconds
             while not self.disconnected.is_set():
+                if body and self.stable:
+                    self.stage = "body"
+                    await self.send("body", self.requests.body())
+                    await self.send("body_parameter", self.requests.body_parameter())
+                    body = False
+                    self.stage = "listening"
                 remaining = deadline - loop.time()
                 if remaining <= 0:
                     break
@@ -112,6 +176,7 @@ class Experiment:
                 status,
                 stage=self.stage,
                 readings=self.readings,
+                history_records=self.records,
                 stable_frames=self.stable,
                 keepalives=self.keepalives,
                 pending_bytes=len(self.frames.pending),

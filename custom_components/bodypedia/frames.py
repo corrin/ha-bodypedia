@@ -1,6 +1,7 @@
 """Application frames for the BodyPedia Android SDK's BLE transport."""
 
 from dataclasses import dataclass
+from datetime import datetime
 from functools import reduce
 from operator import xor
 from secrets import token_bytes
@@ -47,8 +48,44 @@ class Requests:
         return _request(bytes.fromhex("AA 09 01"), self.nonce, 0xB7)
 
     def live(self):
+        return self._control(9, 2, self.nonce)
+
+    def _control(self, kind, op, values):
         selector = (self.nonce[0] & 0xF0) | (self.nonce[2] & 0x0F)
-        return _request(bytes.fromhex("AA 09 02"), self.nonce, 0xB7 ^ selector)
+        return _request(bytes([170, kind, op]), values, 0xB7 ^ selector)
+
+    def clock(self, local: datetime):
+        if not 2000 <= local.year <= 2099:
+            raise ValueError("Scale supports years 2000 through 2099")
+        return (
+            self._control(8, 1, bytes([local.year - 2000, local.month, local.day])),
+            self._control(8, 2, bytes([local.hour, local.minute, local.second])),
+        )
+
+    def setup(self):
+        return _request(bytes.fromhex("aa0602"), bytes([0, 1, 0]), 0xA5)
+
+    def leave_live(self):
+        return _request(bytes.fromhex("aa0903"), self.nonce, 0xB7)
+
+    def history(self, index: int):
+        if not 0 <= index < 100:
+            raise ValueError("Record index outside the documented 100-record capacity")
+        return self._control(9, 4, bytes([index, 0, 0]))
+
+    def body(self):
+        return _request(bytes.fromhex("aa0502"), self.nonce, 0xA5)
+
+    def body_parameter(self):
+        return _request(bytes.fromhex("aa0603"), bytes([0, 35, 0]), 0xA5)
+
+    def unit(self, code: int):
+        if code not in (1, 2):
+            raise ValueError("Expected SDK unit code 1 or 2")
+        return _request(bytes.fromhex("aa0701"), bytes([1, code, 1]), 0xA5)
+
+    def history_stream(self):
+        return LiveFrames(size=50, mask=self.history(0)[0] ^ 0xAA)
 
     def weigh(self):
         return _request(bytes.fromhex("AA 01 00"), self.nonce, 0xA5)
@@ -61,18 +98,22 @@ def handshake() -> bytes:
 class LiveFrames:
     """Reassemble the 30-byte live stream across BLE notification boundaries."""
 
-    def __init__(self):
+    def __init__(self, *, size=30, mask=0xA5):
+        if size not in (30, 50):
+            raise ValueError("Unsupported frame length")
+        self.size = size
+        self.mask = mask
         self.pending = bytearray()
         self.discarded = 0
 
     def feed(self, packet: bytes):
-        self.pending.extend(value ^ 0xA5 for value in packet)
+        self.pending.extend(value ^ self.mask for value in packet)
         frames = []
-        while len(self.pending) >= 30:
-            frame = bytes(self.pending[:30])
+        while len(self.pending) >= self.size:
+            frame = bytes(self.pending[: self.size])
             if valid_frame(frame):
                 frames.append(frame)
-                del self.pending[:30]
+                del self.pending[: self.size]
             else:
                 del self.pending[0]
                 self.discarded += 1
