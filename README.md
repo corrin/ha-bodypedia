@@ -18,6 +18,12 @@ Press **Inspect Bluetooth services** to connect and check the profile. Download 
 
 On a computer with Bluetooth and Python 3.12 or newer, install Bleak with `python -m pip install bleak`. From the repository root run `python tools/watch.py` and follow the wake prompts. Compare repeated wakes and verify the device name. Run `python -m tools.capture ADDRESS` with the confirmed address. Keep the scale awake. The collector checks the profile and subscribes to notifications. Raw events stay in a temporary file. Treat captures and addresses as private.
 
+### Session startup
+
+The [manufacturer's Android download](https://thebodypedia.com/pages/download-app) contains a WeightSdk2Plugin bridge. Its connection callback sends a session request before clock synchronization. The collector's optional `--handshake` flag sends only that initial request after profile checks and notification subscription. Each connection attempt uses fresh request bytes. A Bluetooth write acknowledgement alone does not establish that the scale accepted the session.
+
+The SDK's decoded weight messages have type 1 or 2. A signed state byte precedes three big-endian 32-bit values for filtering, current weight and stable weight. The SDK divides both weight values by ten. Byte 15 carries net weight state. The field parser expects a decoded message, not an arbitrary notification fragment. Hardware confirmation of the request, units and readings is pending.
+
 ## Regression model
 
 Run `python -m unittest discover -s tests` in a Home Assistant development environment. The virtual scale responds to wake, sleep, scan, connect, service enumeration and device-name reads. Tests control power transitions explicitly. Timings, command responses and measurement notifications need further evidence.
