@@ -8,7 +8,7 @@ COMMAND = "6e400002-b5a3-f393-e0a9-e50e24dcca9e"
 NOTIFY = "6e400003-b5a3-f393-e0a9-e50e24dcca9e"
 
 
-async def inspect_profile(client, *, record=None):
+async def inspect_profile(client, *, record=None, expected_name=None):
     services = []
     for service in client.services:
         chars = [
@@ -34,4 +34,6 @@ async def inspect_profile(client, *, record=None):
     name = raw.decode("ascii")
     if not matches_name(name):
         raise ValueError("Unrecognised device name")
+    if expected_name is not None and name != expected_name:
+        raise ValueError("Scan response and GATT names differ")
     return services

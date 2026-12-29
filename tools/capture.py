@@ -15,6 +15,7 @@ from bleak import BleakClient, BleakError, BleakScanner
 from custom_components.bodypedia.discovery import matches_name
 from custom_components.bodypedia.frames import handshake
 from custom_components.bodypedia.protocol import COMMAND, NOTIFY, inspect_profile
+from tools.experiment import Experiment
 
 ARCHIVE = Path(__file__).resolve().parents[1] / "captures"
 
@@ -42,7 +43,10 @@ class Recorder:
 
 
 async def capture(args, record):
+    detected_name = None
+
     def match(device, adv):
+        nonlocal detected_name
         if device.address.upper() != args.address:
             return False
         record(
@@ -56,7 +60,10 @@ async def capture(args, record):
                 "service_data": {k: v.hex() for k, v in adv.service_data.items()},
             },
         )
-        return matches_name(adv.local_name)
+        if matches_name(adv.local_name):
+            detected_name = adv.local_name
+            return True
+        return False
 
     record("scan_start")
     device = await BleakScanner.find_device_by_filter(match, timeout=args.scan_timeout)
@@ -64,10 +71,13 @@ async def capture(args, record):
         raise TimeoutError("No matching active scan response")
     record("connect_attempt")
     disconnected = asyncio.Event()
+    experiment = None
 
     def on_disconnect(_):
         record("disconnected")
         disconnected.set()
+        if experiment:
+            experiment.disconnect()
 
     async with BleakClient(
         device,
@@ -77,7 +87,9 @@ async def capture(args, record):
         disconnected_callback=on_disconnect,
     ) as client:
         record("connected")
-        await inspect_profile(client, record=record)
+        await inspect_profile(client, record=record, expected_name=detected_name)
+        if args.experiment:
+            experiment = Experiment(client, detected_name, record)
 
         def receive(characteristic, packet):
             record(
@@ -86,11 +98,22 @@ async def capture(args, record):
                 characteristic=characteristic.uuid,
                 handle=characteristic.handle,
             )
-            print(f"Received {len(packet)} bytes", flush=True)
+            if experiment:
+                experiment.receive(bytes(packet))
+            else:
+                print(f"Received {len(packet)} bytes", flush=True)
 
         record("subscribe_attempt", NOTIFY)
         await client.start_notify(NOTIFY, receive)
         record("subscribed", True, characteristic=NOTIFY)
+        if experiment:
+            await experiment.run(args.seconds, settle_ms=args.settle_ms)
+            if client.is_connected:
+                record("unsubscribe_attempt", NOTIFY)
+                await client.stop_notify(NOTIFY)
+                record("unsubscribed", NOTIFY)
+            record("finished", client.is_connected)
+            return
         if args.handshake:
             request = handshake()
             record("handshake_attempt", request.hex(), characteristic=COMMAND)
@@ -116,8 +139,12 @@ async def run(args, log):
         python=platform.python_version(),
     )
     for attempt in range(1, args.attempts + 1):
+        wrote_command = False
 
         def record(event, data=None, *, attempt=attempt, **fields):
+            nonlocal wrote_command
+            if event == "command_attempt":
+                wrote_command = True
             log(event, data, attempt=attempt, **fields)
 
         try:
@@ -130,8 +157,10 @@ async def run(args, log):
                 and asyncio.current_task().cancelling()
             ):
                 raise
-            if attempt == args.attempts or not isinstance(
-                err, (BleakError, OSError, asyncio.CancelledError)
+            if (
+                wrote_command
+                or attempt == args.attempts
+                or not isinstance(err, (BleakError, OSError, asyncio.CancelledError))
             ):
                 raise
             record("retry", 2)
@@ -154,11 +183,25 @@ async def main():
     parser.add_argument("--scan-timeout", type=positive, default=35)
     parser.add_argument("--attempts", type=positive, default=3)
     parser.add_argument(
+        "--settle-ms",
+        type=positive,
+        default=0,
+        help="Delay live entry after the initial reply, in milliseconds",
+    )
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--experiment",
+        action="store_true",
+        help="Validate the session and request live weight",
+    )
+    mode.add_argument(
         "--handshake",
         action="store_true",
         help="Send the SDK session request after subscribing",
     )
     args = parser.parse_args()
+    if args.settle_ms and not args.experiment:
+        parser.error("--settle-ms requires --experiment")
     ARCHIVE.mkdir(exist_ok=True)
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     path = ARCHIVE / f"scale-{stamp}-{uuid4().hex[:10]}.jsonl"
