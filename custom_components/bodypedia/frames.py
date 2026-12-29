@@ -76,8 +76,12 @@ class Requests:
     def body(self):
         return _request(bytes.fromhex("aa0502"), self.nonce, 0xA5)
 
-    def body_parameter(self):
-        return _request(bytes.fromhex("aa0603"), bytes([0, 35, 0]), 0xA5)
+    def body_parameter(self, percent=0):
+        if type(percent) is not int or not 0 <= percent <= 100:
+            raise ValueError("Expected integer scan progress from 0 to 100")
+        return _request(
+            bytes.fromhex("aa0603"), bytes([percent, 47 if percent else 35, 0]), 0xA5
+        )
 
     def unit(self, code: int):
         if code not in (1, 2):

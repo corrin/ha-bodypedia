@@ -11,8 +11,10 @@ from pathlib import Path
 
 from bleak import BleakError
 
-from custom_components.bodypedia.composition import FREQUENCIES, bridge_fields, report
+from custom_components.bodypedia.composition import bridge_fields, report
+from custom_components.bodypedia.flutter import flutter_report
 from custom_components.bodypedia.frames import is_reply
+from custom_components.bodypedia.measurements import BodyScan
 
 from . import capture
 
@@ -36,6 +38,22 @@ MODES = {
         "Body mode",
         ["--experiment", "--sync-clock", "--body"],
         "Sets the clock and requests bioimpedance after stable weight. Follow the scale manual.",
+    ),
+    "10": (
+        "Body mode with progress feedback and estimated Flutter timing",
+        [
+            "--experiment",
+            "--sync-clock",
+            "--body",
+            "--body-feedback",
+            "--flutter-timing",
+        ],
+        "Sets the clock and requests bioimpedance with progress writes after a delay. Follow the scale manual.",
+    ),
+    "9": (
+        "Body mode with progress feedback",
+        ["--experiment", "--sync-clock", "--body", "--body-feedback"],
+        "Sets the clock, requests bioimpedance and writes progress to the scale. Follow the scale manual.",
     ),
     "8": (
         "First offline record",
@@ -66,7 +84,7 @@ def rows(path):
 
 def measurement_inputs(path):
     """Group adjacent decoded readings, with no carry-over across attempts or errors."""
-    weight, bands, attempt = None, {}, None
+    weight, scan, attempt = None, BodyScan(), None
     for row in rows(path):
         event, data = row["event"], row.get("data")
         if attempt != row.get("attempt") or event in {
@@ -76,12 +94,15 @@ def measurement_inputs(path):
             "error",
             "incomplete_line",
             "invalid_frame",
-            "impedance_pending",
             "impedance_error",
             "history",
             "end",
         }:
-            weight, bands, attempt = None, {}, row.get("attempt")
+            weight, scan, attempt = None, BodyScan(), row.get("attempt")
+        if event == "impedance_pending" or (
+            event == "command_attempt" and row.get("command") == "body"
+        ):
+            scan = BodyScan()
         if event == "history":
             groups = {int(k): v for k, v in data["segments"].items()}
             if data["weight"] > 0:
@@ -94,23 +115,18 @@ def measurement_inputs(path):
             stable = data["stable_weight"] > 0
             number = data["stable_weight"] if stable else data["weight"]
             if weight != number:
-                bands = {}
+                scan = BodyScan()
             weight = number
             source = "stable" if stable else "current"
         elif event == "impedance" and weight and weight > 0:
-            freq = data["frequency_khz"]
-            if freq == 5 and data.get("progress") == 0:
-                bands = {}
+            try:
+                percent = scan.accept(data)
+            except (KeyError, ValueError):
+                scan = BodyScan()
                 continue
-            if freq not in FREQUENCIES:
-                bands = {}
-                continue
-            # The Android callback clears higher bands on each lower-band update.
-            bands = {k: v for k, v in bands.items() if k < freq}
-            bands[freq] = data["segments"]
-            if len(bands) == len(FREQUENCIES):
-                yield {"source": source, **bridge_fields(weight, bands)}
-                weight, bands = None, {}
+            if percent == 100 and scan.completion_error() is None:
+                yield {"source": source, **bridge_fields(weight, scan.bands)}
+                weight, scan = None, BodyScan()
 
 
 def summary(path):
@@ -277,6 +293,11 @@ def main():
     parser.add_argument("--address")
     parser.add_argument("--list", action="store_true")
     offline = parser.add_mutually_exclusive_group()
+    offline.add_argument(
+        "--flutter-report",
+        type=Path,
+        help="Read a private Flutter detail JSON file offline",
+    )
     offline.add_argument("--report", type=Path, help="Local SDK response JSON")
     offline.add_argument(
         "--inputs",
@@ -284,6 +305,19 @@ def main():
         help="Inspect complete measurement groups from one JSONL capture",
     )
     args = parser.parse_args()
+    if args.flutter_report:
+        try:
+            print(
+                json.dumps(
+                    flutter_report(
+                        json.loads(args.flutter_report.read_text(encoding="utf8"))
+                    ),
+                    indent=2,
+                )
+            )
+        except (ValueError, OSError, OverflowError) as error:
+            parser.error(str(error))
+        return
     if args.inputs:
         print(json.dumps(list(measurement_inputs(args.inputs)), indent=2))
         return
@@ -300,7 +334,8 @@ def main():
         if args.list:
             return
         print()
-        for key, (name, _, warning) in MODES.items():
+        for key in sorted(MODES, key=int):
+            name, _, warning = MODES[key]
             print(f"  {key}   {name}" + ("  [confirm]" if warning else ""))
         print("  D   Event detail    R   Add display reference    Q   Quit")
         try:

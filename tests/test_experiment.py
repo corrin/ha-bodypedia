@@ -45,6 +45,13 @@ class ExperimentTests(IsolatedAsyncioTestCase):
         await self.session.send("keepalive", self.session.requests.live())
         self.assertTrue(self.scale.weighing)
 
+    async def test_weight_during_keepalive(self):
+        await self.session.run(0)
+        self.session.stage = "keepalive"
+        self.scale.set_load(123)
+        self.assertEqual(self.session.readings, 1)
+        self.assertEqual(self.session.stable, 1)
+
     async def test_reply_after_write_ack(self):
         self.scale.reply_after_ack = True
         await self.session.run(0)

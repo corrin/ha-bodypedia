@@ -10,6 +10,45 @@ FREQUENCIES = {1: 5, 5: 50, 8: 250}
 SEGMENTS = ("left_arm", "right_arm", "left_leg", "right_leg", "trunk")
 
 
+class BodyScan:
+    """Track the Android SDK's three five-step bands for a single measurement."""
+
+    def __init__(self):
+        self.bands = {}
+        self.steps = {}
+
+    def accept(self, data):
+        freq = data["frequency_khz"]
+        step = data["progress"]
+        if freq not in FREQUENCIES.values() or not 0 <= step <= 5:
+            raise ValueError("Unknown scan frequency or step")
+        if freq == 5 and step == 0:
+            return None
+        previous = self.steps.get(freq)
+        for higher in tuple(self.steps):
+            if higher > freq:
+                del self.steps[higher]
+                del self.bands[higher]
+        self.steps[freq] = step
+        self.bands[freq] = data["segments"]
+        if previous == step:
+            return None
+        offset = {5: 0, 50: 5, 250: 10}[freq]
+        return int((step + offset) / 15 * 100)
+
+    def completion_error(self):
+        """Mirror BLEDevice.e at 100 percent. These codes are SDK-local."""
+        previous = dict.fromkeys(SEGMENTS, 99999)
+        for frequency in FREQUENCIES.values():
+            band = self.bands.get(frequency)
+            if band is None:
+                return 2 if frequency == 250 else 1
+            if any(previous[part] <= band[part] for part in SEGMENTS):
+                return 1
+            previous = band
+        return None
+
+
 def decode(frame):
     if not valid_frame(frame):
         raise ValueError("Invalid frame boundary or checksum")

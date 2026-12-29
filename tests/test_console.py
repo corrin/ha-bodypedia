@@ -44,12 +44,16 @@ class ConsoleTest(unittest.TestCase):
         self.event("weight", {"stable_weight": 12.2})
         self.assertIsNone(summary(self.path)["numeric_delta"])
 
-    def band(self, freq):
+    def band(self, freq, step=5):
         self.event(
             "impedance",
             {
                 "frequency_khz": freq,
-                "segments": {name: freq + i for i, name in enumerate(SEGMENTS)},
+                "progress": step,
+                "segments": {
+                    name: {5: 250, 50: 50, 250: 5}[freq] + i
+                    for i, name in enumerate(SEGMENTS)
+                },
             },
         )
 
@@ -58,15 +62,18 @@ class ConsoleTest(unittest.TestCase):
         for freq in (50, 5, 250):
             self.band(freq)
         self.assertEqual(list(measurement_inputs(self.path)), [])
-        for freq in (50, 50, 250):
+        for freq in (50, 50):
             self.band(freq)
+        self.band(250, 1)
+        self.assertEqual(list(measurement_inputs(self.path)), [])
+        self.band(250)
         (group,) = measurement_inputs(self.path)
         self.assertEqual(group["source"], "stable")
         self.assertEqual(
             list(group["detail"].values()),
-            [120, 6, 5, 9, 8, 7, 51, 50, 54, 53, 52, 251, 250, 254, 253, 252],
+            [120, 251, 250, 254, 253, 252, 51, 50, 54, 53, 52, 6, 5, 9, 8, 7],
         )
-        self.assertEqual(group["resource"]["ll_250k_r"], 252)
+        self.assertEqual(group["resource"]["ll_250k_r"], 7)
         self.assertEqual(len(group["resource"]), 15)
 
     def test_separate_measurements(self):

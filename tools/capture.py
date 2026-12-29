@@ -112,7 +112,15 @@ async def capture(args, record):
                 settle_ms=args.settle_ms,
                 **{
                     key: getattr(args, key)
-                    for key in ("sync_clock", "setup", "history_count", "unit", "body")
+                    for key in (
+                        "sync_clock",
+                        "setup",
+                        "history_count",
+                        "unit",
+                        "body",
+                        "body_feedback",
+                        "flutter_timing",
+                    )
                     if getattr(args, key, None)
                 },
             )
@@ -230,7 +238,21 @@ async def main(argv=None, *, on_open=None, observer=None):
         action="store_true",
         help="Send the SDK session request after subscribing",
     )
+    parser.add_argument(
+        "--body-feedback",
+        action="store_true",
+        help="Send SDK progress updates during an explicit body scan",
+    )
+    parser.add_argument(
+        "--flutter-timing",
+        action="store_true",
+        help="Wait for the estimated animation duration before requesting body mode",
+    )
     args = parser.parse_args(argv)
+    if args.flutter_timing and not args.body:
+        parser.error("--flutter-timing requires --body")
+    if args.body_feedback and not args.body:
+        parser.error("--body-feedback requires --body")
     if (
         args.settle_ms
         or args.sync_clock

@@ -48,9 +48,23 @@ On hardware, immediate and 500 ms delayed live entry received GATT write acknowl
 
 ### Body-mode experiment
 
-Console mode 7 uses the clock-synced weight sequence. It sends one body request when the first positive stable weight arrives and sends the parameter after the write acknowledgement. The Android `setBodyMode` handler calls `BLEDevice.p()`, whose success callback invokes `q(0, 8960)`. This produces parameter bytes `00 23 00`. The exact trigger in Flutter and the meaning of the parameter remain unverified. The SDK can reissue body mode on error. The experiment omits automatic repeats to distinguish the first response.
+The console offers three controlled variations after clock sync and a positive stable weight. They require confirmation. Follow the device manual for use of the impedance function. None of these tests is part of the automatic HA session.
 
-Compare the display progress with the first nonzero progress frame, the frequency sequence, and any error code. A complete set of three bands permits reconstruction of the app's measurement inputs. It cannot establish the body fat calculation on its own.
+| Mode | Body request | Progress writes |
+| --- | --- | --- |
+| 7 | Immediate | Off |
+| 9 | Immediate | On |
+| 10 | Estimated 2.5 s Flutter delay | On |
+
+Mode 10 corresponds to `--experiment --sync-clock --body --body-feedback --flutter-timing`. Compare mode 9 to isolate timing and mode 7 to isolate feedback. Record the displayed weight, progress, first error or shutdown, then inspect the local event log. These tests omit the undocumented setup operation and automatic body retries.
+
+In the Flutter screen with the weight debug messages, a positive second field of `weightNotify` triggers a controller reset and forward animation. Its 500 ms controller reverses on the first two completions, advances on dismissal and calls body mode on the third completion. Five uninterrupted animation legs imply 2.5 s. Scheduling, repeated notifications, other screens and cancellations can change the elapsed time. The experiment uses a single delay starting from the stable reading.
+
+Flutter calls `setBodyMode` with currType 5, currMode 1, zkj 0 and frequencyNum 3. Android retains currType, checks the other arguments and calls `BLEDevice.p()`. Its success callback invokes `q(0, 8960)`, giving parameter bytes `00 23 00`. The SDK can reissue body mode on state bytes above 240. Error 245 remains unidentified. One Flutter handler displays a posture warning when progress is strictly between 40 and 90 percent. That branch does not identify a specific cause at 0%.
+
+For type 5 frames the SDK ignores frequency code 1 at step zero. Codes 1, 5 and 8 add 0, 5 and 10 respectively to the step. Progress is the integer part of that sum divided by 15 and multiplied by 100. The SDK suppresses unchanged steps within a band and clears higher bands when a lower one arrives. Positive progress sends `06 03` with the percentage and big-endian 12032. The experimental sender queues writes on the active connection and stops feedback on invalid frames or scan errors. It accepts steps 0 through 5.
+
+The SDK checks all five segments at 100%. Each value must strictly decrease from 5 to 50 to 250 kHz. SDK validation code 1 covers a missing early band or a failed comparison. Code 2 covers a missing final band. These local checks are separate from device status bytes. The console exports live inputs only after completion and validation.
 
 ### Android SDK protocol notes
 
@@ -77,7 +91,19 @@ The SDK checks a leading AA, a trailing 55 and the XOR checksum before the trail
 
 The Android bridge assembles weight and five segments at 5, 50 and 250 kHz for Flutter's `onUploadRaw` event. Run `python -m tools.console --inputs captures/FILE.jsonl` to reconstruct the measurement portions of `detail` (p3 to p18) and `resource` (15 named readings). The console labels current-weight fallbacks, stable weights and history separately. A lower-frequency update clears higher frequencies. An empty list means there was no complete group. This operation stays offline.
 
-The APK verifier checks for the 15 named readings, two map names and three method names in both the Android DEX and Flutter ARM64 binary. Flutter also contains a versioned upload marker. There is a separate path in the bundled ARM64 library `libnewweightsdk.so`. Its `uploadStatistic` prepares measurements, calls `BLERPC.curl` and passes parsed response integers to `getAnalysisDataByIntValues`. String matches cannot establish whether the current Flutter app invokes this native path.
+### Flutter path
+
+The APK's Android bridge publishes the current and stable numbers separated by a pipe. It forwards positive scan percentages via `onIQFatNotify` and errors via `onIQFatErrorNotify`. In the traced screen, progress reaching 100 leads to `uploadCurrentStatistic`. The profile branch accepts numeric 1 or string "1" as sex code 1, falls back to 2, passes age and truncates parsed height to an integer. These are SDK codes. The Java method receives those fields, but its measurement maps only contain weight and segment values. The local `profile_arguments` helper models the numeric arguments for inspection. Applying any age or sex adjustment to impedance locally would require further evidence.
+
+The `onUploadRaw` handler calls a function that prepares detail and resource, then uses the app's network client with `Index/saveData`. The success branch checks for code 200 and passes report data toward the weight detail screen. A distinct `onUpload` branch handles a serialized analysis result and references `Index/saveDataSdkFlutter`. No vendor connection is required or made by this project. The evidence supports a service dependency for the raw path. It does not establish what the service computes internally.
+
+Use `python -m tools.console --flutter-report captures/detail.json` for a private detail model, its inner data map or a successful save envelope. The reader selects 12 numeric fields and available range pairs, keeps field IDs and analysis group references, and omits identity and location fields. It preserves the supplied numeric scale. In particular, the report's a20 is a display field. Do not apply the native integer conversion to it. Real report samples and unit conventions remain unverified.
+
+For a reproducible static check, generate a local object pool using [Blutter](https://github.com/worawit/blutter/tree/4a60ac648bf448c5a7596437243bcd0b9376fdf0) on the APK's ARM64 libraries (Dart 3.10.4). Run `uv run --no-project --with unicorn --with pyelftools python -m tools.verify_flutter PATH_TO_APK PATH_TO_PP_TXT`. Keep generated files outside the repository. The check matches ARM64 object loads, branch destinations, controller constants, method arguments and report field references in this particular build. It cannot validate runtime timing or server responses.
+
+### Bundled native path
+
+The ARM64 library `libnewweightsdk.so` has a separate path. Its `uploadStatistic` prepares measurements, calls `BLERPC.curl` and passes parsed response integers to `getAnalysisDataByIntValues`. Whether the current Flutter app invokes this native path remains unverified.
 
 In that routine, body fat starts at response index 20 divided by 10,000. Above 0.10 for SDK sex code 1 or 0.18 otherwise, it subtracts 0.02 from the fraction. Fat mass follows from weight times the adjusted fraction. The transformation from raw electrode readings to that response is unresolved.
 

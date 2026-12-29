@@ -57,6 +57,9 @@ class VirtualScale:
         self.clock_steps = []
         self.unit = None
         self.body = False
+        self.progress = []
+        self.require_feedback = False
+        self.scan_step = 0
         self.setup = False
 
     def wake(self):
@@ -96,6 +99,20 @@ class VirtualScale:
         self.weighing = False
         self.setup = self.body = False
         self.clock_steps.clear()
+        self.scan_step = 0
+        self.progress.clear()
+
+    def next_step(self):
+        """Hypothesis for tests: one valid progress write releases the next step."""
+        if self.scan_step == 15:
+            return
+        band, step = divmod(self.scan_step, 5)
+        self.scan_step += 1
+        readings = [400 - 50 * band + segment for segment in range(5)]
+        data = pack(
+            ">BBBB4x4H8xHBB", 170, 5, 1, (1, 5, 8)[band], *readings, step + 1, 1
+        )
+        self.emit(data + bytes([reduce(xor, data), 85]), 0xA5)
 
     def emit(self, frame, mask):
         if reduce(xor, frame[:-1]) or frame[-1] != 85:
@@ -157,6 +174,18 @@ class VirtualScale:
                 self.body = True
             elif op[1] == 2:
                 self.setup = True
+            elif op == b"\x06\x03" and token[0]:
+                if not self.body or token[0] > 100 or token[1:] != bytes([47, 0]):
+                    raise ValueError("Unexpected progress feedback")
+                self.progress.append(token[0])
+                if self.require_feedback:
+                    if token[0] != self.scan_step * 100 // 15:
+                        raise ValueError("Feedback does not match the current step")
+                    self.next_step()
+            elif self.require_feedback:
+                if not self.body or token != bytes([0, 35, 0]):
+                    raise ValueError("Expected initial scan parameter")
+                self.next_step()
             else:
                 for frame in self.live_samples:
                     if frame[1] == 5:

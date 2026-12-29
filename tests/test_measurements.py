@@ -9,7 +9,7 @@ from unittest import IsolatedAsyncioTestCase
 from virtual_scale import VirtualScale
 
 from custom_components.bodypedia.composition import report, resource
-from custom_components.bodypedia.measurements import decode
+from custom_components.bodypedia.measurements import SEGMENTS, BodyScan, decode
 from custom_components.bodypedia.protocol import NOTIFY
 from custom_components.bodypedia.session import Experiment
 
@@ -76,6 +76,81 @@ class Tests(IsolatedAsyncioTestCase):
         decoded = bytes(v ^ 0xA5 for v in packet)
         self.assertEqual(decoded[:6], pack(">BBBBH", 170, 6, 3, 0, 8960))
 
+    async def test_notifications_during_progress_writes(self):
+        self.scale.require_feedback = True
+        self.scale.set_load(145)
+        await self.client.run(0.4, sync_clock=True, body=True, body_feedback=True)
+        self.assertEqual(self.scale.scan_step, 15)
+        self.assertEqual(self.scale.progress[-1], 100)
+        self.assertIn(("scan_complete", None), self.events)
+        self.assertNotIn("unexpected_packet", dict(self.events))
+
+    async def test_progress_stalls_without_feedback_in_conditional_model(self):
+        self.scale.require_feedback = True
+        self.scale.set_load(145)
+        await self.client.run(0.05, sync_clock=True, body=True)
+        self.assertEqual(self.scale.scan_step, 1)
+        self.assertEqual(self.scale.progress, [])
+
+    async def test_progress_feedback(self):
+        self.scale.set_load(111)
+        for code, value in [(1, 300), (5, 200), (8, 100)]:
+            for step in (1, 1, 2, 3, 4, 5):
+                self.scale.live_samples.append(
+                    frame(pack(">BBB4x4H8xHBB", 5, 1, code, *([value] * 5), step, 1))
+                )
+        await self.client.run(0.4, sync_clock=True, body=True, body_feedback=True)
+        self.assertEqual(
+            self.scale.progress,
+            [6, 13, 20, 26, 33, 40, 46, 53, 60, 66, 73, 80, 86, 93, 100],
+        )
+        self.assertIn(("scan_complete", None), self.events)
+
+    def test_band_validation(self):
+        scan = BodyScan()
+        for freq, value, error in [
+            (5, 300, 1),
+            (50, 200, 2),
+            (250, 200, 1),
+            (250, 100, None),
+            (5, 400, 1),
+        ]:
+            scan.accept(
+                {
+                    "frequency_khz": freq,
+                    "progress": 5,
+                    "segments": dict.fromkeys(SEGMENTS, value),
+                }
+            )
+            self.assertEqual(scan.completion_error(), error)
+        with self.assertRaises(ValueError):
+            scan.accept({"frequency_khz": 5, "progress": 6})
+
+    async def test_flutter_delay_respects_deadline(self):
+        self.scale.set_load(125)
+        await self.client.run(0.05, body=True, flutter_timing=True)
+        self.assertIn(("body_delay_ms", 2500), self.events)
+        self.assertFalse(self.scale.body)
+
+    async def test_flutter_delay_then_body(self):
+        self.scale.set_load(125)
+        async with asyncio.timeout(5):
+            async with asyncio.TaskGroup() as group:
+                group.create_task(self.client.run(10, body=True, flutter_timing=True))
+                while not self.scale.weighing:
+                    await asyncio.sleep(0)
+                await asyncio.sleep(0.1)
+                self.assertFalse(self.scale.body)
+                while not self.scale.body:
+                    await asyncio.sleep(0.02)
+                self.client.disconnect()
+        self.assertIn(("command_acknowledged", "body_parameter"), self.events)
+
+    async def test_feedback_requires_body(self):
+        with self.assertRaises(ValueError):
+            await self.client.run(1, body_feedback=True)
+        self.assertIsNone(self.scale.session)
+
     async def test_manual_body_session(self):
         self.scale.live_samples = [frame(pack(">BBiiiB", 1, 0, 20, 120, 121, 0))]
         for frequency in (1, 5, 8):
@@ -99,6 +174,7 @@ class Tests(IsolatedAsyncioTestCase):
         await self.client.run(0.01, sync_clock=True, setup=True, body=True)
         self.assertEqual(set(self.scale.clock), {1, 2})
         self.assertTrue(self.scale.setup and self.scale.body)
+        self.assertEqual(self.scale.progress, [])
         self.assertEqual(dict(self.events)["weight"]["stable_weight"], 12.1)
         bands = {
             v["frequency_khz"]: v["segments"]
