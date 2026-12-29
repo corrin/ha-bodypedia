@@ -2,9 +2,8 @@
 
 from unittest import IsolatedAsyncioTestCase
 
-from virtual_scale import VirtualScale
-
 from custom_components.bodypedia.protocol import DEVICE_NAME, inspect_profile
+from tests.virtual_scale import VirtualScale
 
 
 class ProfileTests(IsolatedAsyncioTestCase):

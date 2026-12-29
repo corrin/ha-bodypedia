@@ -6,11 +6,10 @@ from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import patch
 
-from virtual_scale import VirtualScale
-
 from custom_components.bodypedia.frames import LiveFrames, Requests, is_reply
 from custom_components.bodypedia.protocol import COMMAND, NOTIFY, inspect_profile
 from custom_components.bodypedia.session import Experiment
+from tests.virtual_scale import VirtualScale
 from tools.capture import run
 
 
@@ -44,6 +43,30 @@ class ExperimentTests(IsolatedAsyncioTestCase):
         self.assertEqual(self.session.readings, 0)
         await self.session.send("keepalive", self.session.requests.live())
         self.assertTrue(self.scale.weighing)
+
+    async def test_early_weight_cannot_confirm_live_entry(self):
+        self.session.stage = "live"
+        self.scale.weighing = True
+        self.scale.set_load(125)
+        self.assertEqual(self.session.stable, 0)
+        self.assertFalse(self.session.reply.is_set())
+
+    async def test_late_weight_after_disconnect_is_ignored(self):
+        await self.session.run(0)
+        self.session.disconnect()
+        self.scale.set_load(123)
+        self.assertEqual(self.session.readings, 0)
+
+    async def test_resync_breaks_pending_scan(self):
+        await self.session.run(0)
+        self.scale.set_load(123)
+        self.session.feedback_enabled = True
+        self.session.receive(bytes(30))
+        self.assertIsNone(self.session.stable_since)
+        self.assertFalse(self.session.feedback_enabled)
+        self.assertIn("stream_gap", [e for e, _, _ in self.events])
+        self.scale.set_load(124)
+        self.assertEqual(self.session.stable_weight, 12.4)
 
     async def test_weight_during_keepalive(self):
         await self.session.run(0)

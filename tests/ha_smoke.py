@@ -2,7 +2,7 @@
 
 import asyncio
 import tempfile
-from types import MappingProxyType
+from types import MappingProxyType, SimpleNamespace
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import __version__
@@ -46,16 +46,28 @@ async def check():
         from .virtual_scale import VirtualScale
 
         scale = VirtualScale("00000007")
+        device = SimpleNamespace(name=scale.name)
         scale.wake()
         with (
             patch.object(
-                module.bluetooth, "async_ble_device_from_address", return_value=object()
+                module.bluetooth, "async_ble_device_from_address", return_value=device
             ),
             patch.object(module, "BleakClient", return_value=scale),
         ):
             await entities[0].async_press()
             assert runtime.data["status"] == "inspected"
             from homeassistant.exceptions import HomeAssistantError
+
+            device.name = "B_P_00000009"
+            with patch.object(scale, "write_gatt_char") as write:
+                try:
+                    await entities[1].async_press()
+                except HomeAssistantError:
+                    pass
+                assert runtime.data["status"] == "connection_failed"
+                write.assert_not_called()
+            device.name = None
+            print("name mismatch rejected before writes")
 
             try:
                 await entities[1].async_press()

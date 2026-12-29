@@ -1,4 +1,4 @@
-"""Allow one automatic attempt per wake while explicitly enabled."""
+"""Opt-in clock synchronization and automatic measurement controls."""
 
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.const import EntityCategory

@@ -56,7 +56,7 @@ The console offers three controlled variations after clock sync and a positive s
 | 9 | Immediate | On |
 | 10 | Estimated 2.5 s Flutter delay | On |
 
-Mode 10 corresponds to `--experiment --sync-clock --body --body-feedback --flutter-timing`. Compare mode 9 to isolate timing and mode 7 to isolate feedback. Record the displayed weight, progress, first error or shutdown, then inspect the local event log. These tests omit the undocumented setup operation and automatic body retries.
+Mode 10 corresponds to `--experiment --sync-clock --body --body-feedback --flutter-timing`. Compare modes 9 and 10 to isolate timing, or 7 and 9 to isolate feedback. The delay requires an unchanged positive stable reading. A zero stable reading or loss of frame alignment cancels the pending trigger until stability returns. Record the displayed weight, progress, first error or shutdown, then inspect the local event log. These tests omit the undocumented setup operation and automatic body retries.
 
 In the Flutter screen with the weight debug messages, a positive second field of `weightNotify` triggers a controller reset and forward animation. Its 500 ms controller reverses on the first two completions, advances on dismissal and calls body mode on the third completion. Five uninterrupted animation legs imply 2.5 s. Scheduling, repeated notifications, other screens and cancellations can change the elapsed time. The experiment uses a single delay starting from the stable reading.
 

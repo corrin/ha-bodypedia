@@ -95,6 +95,8 @@ def measurement_inputs(path):
             "error",
             "incomplete_line",
             "invalid_frame",
+            "stream_gap",
+            "invalid_scan",
             "impedance_error",
             "history",
             "end",
@@ -151,45 +153,80 @@ def estimates(path, *, height_cm, age, ohms_per_count, weight_unit):
         yield {"group": index, "weight_source": group["source"], **result}
 
 
-def summary(path):
-    events = list(rows(path))
-    counts = Counter(r["event"] for r in events)
-    config = next((r["data"] for r in events if r["event"] == "start"), {})
+def display_reference(path):
     ref_path = path.with_suffix(".reference.json")
-    ref = json.loads(ref_path.read_text(encoding="utf8")) if ref_path.exists() else {}
-    if ref.get("capture", path.name) != path.name:
-        ref = {}
-    replies = [r["data"] for r in events if r["event"] == "session_reply"]
-    commands = [r["command"] for r in events if r["event"] == "command_attempt"]
-    stable = [
-        r["data"]["stable_weight"]
-        for r in events
-        if r["event"] == "weight" and r["data"]["stable_weight"] > 0
-    ]
+    try:
+        ref = json.loads(ref_path.read_text(encoding="utf8"))
+    except FileNotFoundError:
+        return {}
+    except (ValueError, OSError):
+        return {"invalid": True}
+    if not isinstance(ref, dict) or ref.get("capture", path.name) != path.name:
+        return {"invalid": True}
+    if ref.get("value") is not None and ref.get("approximate_value") is not None:
+        return {"invalid": True}
+    for field in ("value", "approximate_value"):
+        value = ref.get(field)
+        if value is not None and (
+            type(value) not in (int, float) or not 0 < value < math.inf
+        ):
+            return {"invalid": True}
+    return ref
+
+
+def summary(path):
+    counts = Counter()
+    replies, commands = [], []
+    stable = timeout = last = started = end_result = None
+    config = {}
+    multiple = formatted_reply = False
+    for row in rows(path):
+        last = row["event"]
+        data = row.get("data")
+        counts[last] += 1
+        if last == "start":
+            config = data
+            started = row.get("time")
+        elif last == "command_attempt":
+            commands.append(row["command"])
+        elif last == "session_reply":
+            replies.append(data)
+        elif last == "weight" and data["stable_weight"] > 0:
+            value = data["stable_weight"]
+            multiple |= stable is not None and stable != value
+            stable = value
+        elif last == "stage_timeout":
+            timeout = data
+        elif last == "end":
+            end_result = data
+        elif last == "notification" and counts["handshake_attempt"]:
+            try:
+                packet = bytes.fromhex(data)
+            except (ValueError, TypeError):
+                counts["invalid_notification"] += 1
+            else:
+                formatted_reply |= is_reply(packet, packet[1:5])
+
+    ref = display_reference(path)
     outcome = "incomplete"
     if counts["finished"]:
         outcome = "ended"
-    if counts["end"] and events[-1]["event"] == "end":
-        outcome = events[-1]["data"]
+    if last == "end":
+        outcome = end_result
     if not counts["connected"] and not counts["services"] and counts["error"]:
         outcome = "no connection"
-    if events and events[-1]["event"] in {"scan_start", "retry"}:
+    if last in {"scan_start", "retry"}:
         outcome = "scan pending"
-    if counts["handshake_attempt"] and counts["notification"]:
-        for row in events:
-            if row["event"] == "notification":
-                packet = bytes.fromhex(row["data"])
-                if is_reply(packet, packet[1:5]):
-                    outcome = "reply format OK"
+    if formatted_reply:
+        outcome = "reply format OK"
     if "hello" in replies:
         outcome = "hello confirmed"
     if "live" in commands and "live" not in replies:
         outcome = "live unconfirmed"
     if "live" in replies:
         outcome = "live confirmed"
-    for row in events:
-        if row["event"] == "stage_timeout":
-            outcome = f"{row['data']} timeout"
+    if timeout:
+        outcome = f"{timeout} timeout"
     if counts["weight"]:
         outcome = "weight frames"
     if stable:
@@ -203,10 +240,12 @@ def summary(path):
         "commands": commands,
         "replies": replies,
         "counts": dict(counts),
-        "stable": stable[-1] if stable else None,
+        "started": started,
+        "stable": stable,
+        "invalid_reference": ref.get("invalid", False),
         "numeric_delta": (
-            round(stable[-1] - ref["value"], 4)
-            if len(set(stable)) == 1 and ref.get("value") is not None
+            round(stable - ref["value"], 4)
+            if stable is not None and not multiple and ref.get("value") is not None
             else None
         ),
         "reference": ref.get("value"),
@@ -225,10 +264,11 @@ def table(paths):
     print("  " + "-" * 88)
     for index, path in enumerate(paths, 1):
         s = summary(path)
-        first = next(rows(path), {})
-        dt = datetime.fromtimestamp(first.get("time", path.stat().st_mtime))
+        dt = datetime.fromtimestamp(s["started"] or path.stat().st_mtime)
         display = "-" if s["reference"] is None else f"{s['reference']} {s['unit']}"
-        if s["approximate"] is not None:
+        if s["invalid_reference"]:
+            display = "invalid"
+        elif s["approximate"] is not None:
             display = f"~{s['approximate']} {s['unit']}"
         stable = s["stable"] if s["stable"] is not None else "-"
         delta = "-" if s["numeric_delta"] is None else f"{s['numeric_delta']:+g}"

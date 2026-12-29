@@ -5,11 +5,7 @@ from datetime import datetime
 from secrets import token_bytes
 
 from .flutter import BODY_DELAY_MS
-from .frames import (
-    LiveFrames,
-    Requests,
-    is_reply,
-)
+from .frames import LiveFrames, Requests, is_reply
 from .measurements import BodyScan, decode
 from .protocol import COMMAND
 
@@ -26,8 +22,9 @@ class Experiment:
         self.stage = "subscribed"
         self.readings = 0
         self.stable = 0
-        self.stable_seen = asyncio.Event()
-        self.scan_changed = asyncio.Event()
+        self.changed = asyncio.Event()
+        self.stable_weight = None
+        self.stable_since = None
         self.reset_scan()
         self.keepalives = 0
         self.last_rx = self.last_tx = 0.0
@@ -36,12 +33,13 @@ class Experiment:
 
     def disconnect(self):
         self.disconnected.set()
-        self.scan_changed.set()
-        self.stable_seen.set()
+        self.changed.set()
         self.reply.set()
         self.history_received.set()
 
     def receive(self, packet):
+        if self.disconnected.is_set():
+            return
         self.last_rx = asyncio.get_running_loop().time()
         if is_reply(packet, self.serial):
             self.record("session_reply", self.stage, info=packet[7])
@@ -49,19 +47,23 @@ class Experiment:
                 self.reply.set()
             return
         if self.stage not in {
-            "live",
-            "setup",
             "weigh",
             "listening",
             "history",
             "body",
             "progress",
             "keepalive",
-            "units",
         }:
             self.record("unexpected_packet", self.stage)
             return
-        for frame in self.frames.feed(packet):
+        before = self.frames.discarded
+        frames = self.frames.feed(packet)
+        if self.frames.discarded != before:
+            self.record("stream_gap", self.frames.discarded - before)
+            self.reset_scan()
+            self.stable_weight = self.stable_since = None
+            self.changed.set()
+        for frame in frames:
             self.record(
                 "history_frame" if len(frame) == 50 else "live_frame",
                 frame.hex(),
@@ -80,9 +82,12 @@ class Experiment:
                 self.reset_scan()
             if event == "weight":
                 self.readings += 1
-                self.stable += int(data["stable_weight"] > 0)
-                if self.stable:
-                    self.stable_seen.set()
+                value = data["stable_weight"]
+                self.stable += int(value > 0)
+                if self.stable_weight != value:
+                    self.stable_weight = value
+                    self.stable_since = self.last_rx if value > 0 else None
+                    self.changed.set()
             elif event == "history" and not self.history_received.is_set():
                 self.records += 1
                 self.history_received.set()
@@ -91,7 +96,6 @@ class Experiment:
         self.scan = BodyScan()
         self.feedback_enabled = False
         self.feedback = asyncio.Queue(maxsize=16)
-        self.scan_changed.clear()
 
     def scan_sample(self, data):
         try:
@@ -109,7 +113,7 @@ class Experiment:
                 self.reset_scan()
                 return
             self.feedback.put_nowait(percent)
-            self.scan_changed.set()
+            self.changed.set()
         if percent == 100:
             error = self.scan.completion_error()
             self.record("scan_validation_error" if error else "scan_complete", error)
@@ -150,11 +154,13 @@ class Experiment:
             raise ValueError("Progress feedback and timing require explicit body mode")
         if stop_on_stable and (body or history_count):
             raise ValueError("Early stop requires a weight session")
-        if not 0 <= history_count <= 100 or (
-            history_count and (body or unit or setup or sync_clock)
+        if (
+            type(history_count) is not int
+            or not 0 <= history_count <= 100
+            or (history_count and (body or unit or setup or sync_clock or settle_ms))
         ):
             raise ValueError("History requires a separate session of up to 100 records")
-        if unit is not None and (body or unit not in (1, 2)):
+        if unit is not None and (body or type(unit) is not int or unit not in (1, 2)):
             raise ValueError("Expected one valid unit code without body mode")
         status = "incomplete"
         try:
@@ -194,65 +200,9 @@ class Experiment:
             await self.send("weigh", self.requests.weigh())
             self.stage = "listening"
             self.record("ready", seconds)
-            loop = asyncio.get_running_loop()
-            deadline = loop.time() + seconds
-            while not self.disconnected.is_set():
-                if stop_on_stable and self.stable:
-                    status = "stable"
-                    return
-                if body and self.stable and loop.time() < deadline:
-                    if flutter_timing:
-                        self.record("body_delay_ms", BODY_DELAY_MS)
-                        try:
-                            await asyncio.wait_for(
-                                self.disconnected.wait(),
-                                min(BODY_DELAY_MS / 1000, deadline - loop.time()),
-                            )
-                        except TimeoutError:
-                            pass
-                        if self.disconnected.is_set() or loop.time() >= deadline:
-                            break
-                    self.stage = "body"
-                    self.reset_scan()
-                    self.feedback_enabled = body_feedback
-                    await self.send("body", self.requests.body())
-                    await self.send("body_parameter", self.requests.body_parameter())
-                    body = False
-                    self.stage = "listening"
-                if (
-                    self.feedback_enabled
-                    and not self.feedback.empty()
-                    and loop.time() < deadline
-                ):
-                    percent = self.feedback.get_nowait()
-                    if self.feedback.empty():
-                        self.scan_changed.clear()
-                    self.stage = "progress"
-                    await self.send("progress", self.requests.body_parameter(percent))
-                    self.stage = "listening"
-                    continue
-                remaining = deadline - loop.time()
-                if remaining <= 0:
-                    break
-                try:
-                    wake = (
-                        self.scan_changed
-                        if self.feedback_enabled
-                        else self.disconnected
-                    )
-                    if stop_on_stable or body:
-                        wake = self.stable_seen
-                    await asyncio.wait_for(wake.wait(), min(1, remaining))
-                except TimeoutError:
-                    now = loop.time()
-                    if now >= deadline:
-                        break
-                    if now - min(self.last_rx, self.last_tx) >= 5:
-                        self.stage = "keepalive"
-                        await self.send("keepalive", self.requests.live())
-                        self.stage = "listening"
-                        self.keepalives += 1
-            status = "disconnected" if self.disconnected.is_set() else "deadline"
+            status = await self.listen(
+                seconds, stop_on_stable, body, body_feedback, flutter_timing
+            )
         except TimeoutError as err:
             reason = f"Timed out during {self.stage}"
             self.record("stage_timeout", self.stage)
@@ -269,3 +219,57 @@ class Experiment:
                 pending_bytes=len(self.frames.pending),
                 discarded_bytes=self.frames.discarded,
             )
+
+    async def listen(
+        self, seconds, stop_on_stable, body, body_feedback, flutter_timing
+    ):
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + seconds
+        delay = BODY_DELAY_MS / 1000 if flutter_timing else 0
+        if flutter_timing:
+            self.record("body_delay_ms", BODY_DELAY_MS)
+        while not self.disconnected.is_set():
+            self.changed.clear()
+            now = loop.time()
+            if stop_on_stable and self.stable:
+                return "stable"
+            if now >= deadline:
+                break
+
+            # Re-evaluate the current load on every wake, including during the delay.
+            wake_at = deadline
+            if body and self.stable_since is not None:
+                due = self.stable_since + delay
+                if now >= due:
+                    self.reset_scan()
+                    self.feedback_enabled = body_feedback
+                    self.stage = "body"
+                    await self.send("body", self.requests.body())
+                    await self.send("body_parameter", self.requests.body_parameter())
+                    body = False
+                    self.stage = "listening"
+                    continue
+                wake_at = min(wake_at, due)
+
+            if self.feedback_enabled and not self.feedback.empty():
+                percent = self.feedback.get_nowait()
+                self.stage = "progress"
+                await self.send("progress", self.requests.body_parameter(percent))
+                self.stage = "listening"
+                continue
+
+            # Both directions can go idle. Rate-limit probes even if none gets a reply.
+            keepalive_at = max(min(self.last_rx, self.last_tx) + 5, self.last_tx + 1)
+            if now >= keepalive_at:
+                self.stage = "keepalive"
+                await self.send("keepalive", self.requests.live())
+                self.stage = "listening"
+                self.keepalives += 1
+                continue
+            try:
+                await asyncio.wait_for(
+                    self.changed.wait(), min(wake_at, keepalive_at) - now
+                )
+            except TimeoutError:
+                continue
+        return "disconnected" if self.disconnected.is_set() else "deadline"

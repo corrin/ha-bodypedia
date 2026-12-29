@@ -17,6 +17,7 @@ from homeassistant.helpers.update_coordinator import (
 from homeassistant.util import dt as dt_util
 
 from . import DOMAIN
+from .discovery import matches_name
 from .protocol import NOTIFY, inspect_profile
 from .session import Experiment
 
@@ -53,6 +54,8 @@ class ScaleRuntime(DataUpdateCoordinator):
             )
 
     async def automatic_measure(self):
+        if not self.automatic:
+            return
         try:
             await self.connect(measure=True)
         except HomeAssistantError as exc:
@@ -70,9 +73,10 @@ class ScaleRuntime(DataUpdateCoordinator):
         elif event == "experiment_summary":
             self.trace["session"] = {"outcome": data, **fields}
         elif event == "weight":
-            self.update(live=data["weight"])
+            values = {"live": data["weight"]}
             if data["stable_weight"] > 0:
-                self.update(stable=data["stable_weight"])
+                values["stable"] = data["stable_weight"]
+            self.update(**values)
         elif event == "impedance" and data["frequency_khz"]:
             self.update(
                 **{
@@ -111,7 +115,10 @@ class ScaleRuntime(DataUpdateCoordinator):
                         disconnected_callback=disconnected,
                     ) as client,
                 ):
-                    await inspect_profile(client, record=self.record)
+                    expected = device.name if matches_name(device.name) else None
+                    await inspect_profile(
+                        client, record=self.record, expected_name=expected
+                    )
                     if measure:
                         session = Experiment(client, self.scale_name, self.record)
                         await client.start_notify(
@@ -140,6 +147,8 @@ class ScaleRuntime(DataUpdateCoordinator):
                 self.update(status=f"{phase}_failed")
                 raise HomeAssistantError(f"Scale stopped at {phase}") from err
             finally:
+                if session:
+                    session.disconnect()
                 if measure:
                     self.update(live=None)
 

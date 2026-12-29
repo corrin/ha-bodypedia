@@ -112,6 +112,37 @@ class ConsoleTest(unittest.TestCase):
         self.assertEqual(result["observation"], "flashing")
         self.assertIsNone(result["numeric_delta"])
 
+    def test_damaged_reference_preserves_capture_summary(self):
+        self.event("weight", {"stable_weight": 12})
+        self.event("end", "complete")
+        for ref in (
+            "{",
+            "[]",
+            '{"value":"abc"}',
+            '{"value":12,"approximate_value":11}',
+        ):
+            self.path.with_suffix(".reference.json").write_text(ref, encoding="utf8")
+            result = summary(self.path)
+            self.assertTrue(result["invalid_reference"])
+            self.assertIsNone(result["numeric_delta"])
+            self.assertEqual(result["stable"], 12)
+            self.assertTrue(result["complete"])
+
+    def test_gap_separates_scans(self):
+        self.event("weight", {"stable_weight": 15, "weight": 15})
+        self.band(5)
+        self.event("stream_gap", 3)
+        self.band(50)
+        self.band(250)
+        self.assertEqual(list(measurement_inputs(self.path)), [])
+
+    def test_damaged_handshake(self):
+        self.event("handshake_attempt", "test")
+        self.event("notification", "not hex")
+        result = summary(self.path)
+        self.assertEqual(result["counts"]["invalid_notification"], 1)
+        self.assertEqual(result["outcome"], "incomplete")
+
     def test_interrupted(self):
         self.path.write_text('{"event":', encoding="utf8")
         self.assertFalse(summary(self.path)["complete"])

@@ -6,12 +6,11 @@ from operator import xor
 from struct import pack
 from unittest import IsolatedAsyncioTestCase
 
-from virtual_scale import VirtualScale
-
 from custom_components.bodypedia.composition import report, resource
 from custom_components.bodypedia.measurements import SEGMENTS, BodyScan, decode
 from custom_components.bodypedia.protocol import NOTIFY
 from custom_components.bodypedia.session import Experiment
+from tests.virtual_scale import VirtualScale
 
 
 def frame(payload, size=30):
@@ -130,6 +129,18 @@ class Tests(IsolatedAsyncioTestCase):
         self.scale.set_load(125)
         await self.client.run(0.05, body=True, flutter_timing=True)
         self.assertIn(("body_delay_ms", 2500), self.events)
+        self.assertFalse(self.scale.body)
+
+    async def test_load_removed_during_body_delay(self):
+        self.scale.set_load(125)
+        from unittest.mock import patch
+
+        with patch("custom_components.bodypedia.session.BODY_DELAY_MS", 50):
+            async with asyncio.TaskGroup() as group:
+                group.create_task(self.client.run(0.25, body=True, flutter_timing=True))
+                while not self.scale.weighing:
+                    await asyncio.sleep(0)
+                self.scale.set_load(0)
         self.assertFalse(self.scale.body)
 
     async def test_flutter_delay_then_body(self):

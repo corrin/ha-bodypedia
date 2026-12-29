@@ -2,9 +2,8 @@
 
 import unittest
 
-from virtual_scale import VirtualScale
-
 from custom_components.bodypedia.discovery import matches_name
+from tests.virtual_scale import VirtualScale
 
 
 class DiscoveryTests(unittest.TestCase):
