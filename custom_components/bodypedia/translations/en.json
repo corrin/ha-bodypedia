@@ -1,0 +1,27 @@
+{
+  "title": "BodyPedia",
+  "config_flow_title": "{name}",
+  "config": {
+    "step": {
+      "confirm": {
+        "title": "Confirm your scale",
+        "description": "Is {address} your BodyPedia scale? Confirm only if you recognise this device."
+      },
+      "user": {
+        "title": "Identify your scale",
+        "description": "Enter the Bluetooth address verified by waking your scale repeatedly. An incorrect address could target another device. Setup does not connect.",
+        "data": {
+          "address": "Confirmed Bluetooth address"
+        }
+      }
+    },
+    "error": {
+      "invalid_address": "Enter six hexadecimal pairs separated by colons.",
+      "not_seen": "Wake the scale and retry. No connectable scanner has this address."
+    },
+    "abort": {
+      "unsupported": "Unrecognised Bluetooth name.",
+      "already_configured": "This address is already configured."
+    }
+  }
+}
