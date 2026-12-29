@@ -14,6 +14,7 @@ from homeassistant.helpers.update_coordinator import (
     CoordinatorEntity,
     DataUpdateCoordinator,
 )
+from homeassistant.util import dt as dt_util
 
 from . import DOMAIN
 from .protocol import NOTIFY, inspect_profile
@@ -33,6 +34,7 @@ class ScaleRuntime(DataUpdateCoordinator):
         self.lock = asyncio.Lock()
         self.last_seen = None
         self.automatic = False
+        self.sync_clock = False
         self.trace = {}
         self.data = {"status": "idle"}
 
@@ -85,6 +87,7 @@ class ScaleRuntime(DataUpdateCoordinator):
         if self.lock.locked():
             raise HomeAssistantError("Scale is busy")
         async with self.lock:
+            self.trace.clear()
             device = bluetooth.async_ble_device_from_address(
                 self.hass, self.address, connectable=True
             )
@@ -114,7 +117,12 @@ class ScaleRuntime(DataUpdateCoordinator):
                         await client.start_notify(
                             NOTIFY, lambda _, packet: session.receive(bytes(packet))
                         )
-                        await session.run(60, settle_ms=500)
+                        await session.run(
+                            60,
+                            sync_clock=self.sync_clock,
+                            stop_on_stable=True,
+                            local_now=dt_util.now,
+                        )
                         if client.is_connected:
                             await client.stop_notify(NOTIFY)
                 if session is None:
@@ -125,6 +133,10 @@ class ScaleRuntime(DataUpdateCoordinator):
                     )
             except (ValueError, BleakError, OSError) as err:
                 phase = session.stage if session else "connection"
+                if session and session.stable:
+                    self.update(status="stable")
+                    self.trace["cleanup_error"] = type(err).__name__
+                    return
                 self.update(status=f"{phase}_failed")
                 raise HomeAssistantError(f"Scale stopped at {phase}") from err
             finally:

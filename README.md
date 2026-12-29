@@ -1,6 +1,6 @@
 # BodyPedia for Home Assistant
 
-Experimental Home Assistant integration, Python library and local test console. A physical scale on Windows confirmed discovery, the UART profile and the opening handshake. Live entry timed out. Weight, impedance, history and composition remain unverified on hardware. Treat every app-derived interpretation as a hypothesis.
+Experimental Home Assistant integration, Python library and local test console. A physical scale on Windows confirmed discovery, the UART profile, session startup with clock sync and one stable weight matching the display. Valid impedance values, history, composition and direct HA hardware operation remain unverified. Treat app-derived interpretations as hypotheses.
 
 ## What the scale exposes
 
@@ -12,7 +12,7 @@ The observed GATT database includes Generic Access, Generic Attribute and the No
 
 Copy `custom_components/bodypedia` to the Home Assistant configuration directory under `custom_components`, restart Home Assistant and open Settings → Devices & services. Confirm a discovered candidate only after checking its identity. With passive proxies, enter a verified Bluetooth address manually while the scale is awake.
 
-**Inspect Bluetooth services** checks the profile without application writes. **Measure weight** attempts a session with a 500 ms delay before live entry. **Measure on wake** enables automatic attempts after a gap of over 30 seconds between advertisements. It starts off on every reload. These operations do not set the clock, change units, request history or initiate body mode.
+**Inspect Bluetooth services** checks the profile without application writes. For the startup sequence that worked on Windows, enable **Set scale clock before measuring**, then press **Measure weight** while the scale is awake. This writes the HA local date and time before entering live mode. HA stops listening after a positive stable value. **Measure on wake** enables automatic attempts after a gap of over 30 seconds between advertisements. Both switches start off on every reload. HA does not change units, request history or send a body-mode command.
 
 The integration exposes session status, live and last stable numbers in unverified SDK units, and 15 raw segment sensors disabled by default. HA can record sensor states. Diagnostic downloads contain services and session summaries. Use the local console for packet logging. Keep a single Bluetooth client active during tests.
 
@@ -38,15 +38,17 @@ One physical scale returned a valid ten-byte reply approximately 26 ms after the
 
 ### One live experiment
 
-Run `python -m tools.capture ADDRESS --experiment --scan-timeout 90 --seconds 60` before waking the scale. Put an object on it and note the displayed value and unit. The collector checks both names and waits for a checksum-valid reply with the matching serial at each session step. An early notification counts even if the write is still pending. Discovery may retry, but command transmission is limited to one connection.
+Run `python -m tools.capture ADDRESS --experiment --sync-clock --scan-timeout 90 --seconds 60` (console mode 5) before waking the scale if setting its local date and time is acceptable. Omit `--sync-clock` to skip both writes. Put an object on it and note the displayed value and unit. The collector checks both names and waits for a checksum-valid reply with the matching serial at each session step. An early notification counts even if the write is still pending. Discovery may retry, but command transmission is limited to one connection.
 
-The experiment skips the clock writes and an undocumented setup operation. Look for `experiment_summary` in the local recording. The stable count is a count of frames with positive stable values, not a count of weigh-ins. Values remain in SDK display units until checked against the scale.
+The experiment skips the undocumented setup operation unless `--setup` is supplied. Look for `experiment_summary` in the local recording. The stable count counts frames with positive stable values. A single weigh-in can produce repeated frames. The console keeps recording after stabilization to observe the scan and shutdown.
+
+With clock sync enabled, the scale sent identical valid replies at hello, date, time and live entry. No clock readback was performed. The weight request produced seven frames with the same stable number even as the current number changed. All 128 stream frames reassembled without dropped bytes. The scan remained at zero progress for 26 frames and then sent error 245 repeatedly before a keepalive timed out. Its meaning is unresolved. The scale began this scan without an explicit body-mode command. Frequency code 1 with zero progress is ignored by the SDK and classified as pending here.
 
 On hardware, immediate and 500 ms delayed live entry received GATT write acknowledgements after about 41 ms and 19 ms respectively. Neither received an application reply within the SDK's two-second window. Both stopped before requesting weight. The app requests Android write type 1, while the observed characteristic advertises write with response. This is another possible difference.
 
 ### Android SDK protocol notes
 
-These are logical command bytes before transport encoding. Only the initial exchange has been checked against hardware. The table follows the Android Bluetooth callbacks in `com.xxq.weightsdk.BLEDevice` and the Flutter bridge.
+These are logical command bytes before transport encoding. The table follows the Android Bluetooth callbacks in `com.xxq.weightsdk.BLEDevice` and the Flutter bridge. The experiment column describes `--experiment` without additional flags.
 
 | Request | SDK behaviour | Experiment |
 | --- | --- | --- |
@@ -79,9 +81,11 @@ To compare Python with a bounded section of the native arithmetic, run `uv run -
 
 ## Regression model
 
-Run `python -m unittest discover -s tests` with Bleak installed. The virtual scale tracks wake, sleep, connection, notification subscription and session state. It builds the initial reply from its own identity. Both notification orders relative to write completion have been observed on Windows and are covered by tests. The default model acknowledges the live write without sending a notification, as observed. Tests opt into a hypothetical live reply and supply synthetic readings to exercise later stages. The model does not replay captures.
+Run `python -m unittest discover -s tests` with Bleak installed. The virtual scale tracks wake, sleep, connection, notification subscription and session state. It builds the initial reply from its own identity. Both notification orders relative to write completion have been observed on Windows and are covered by tests. Without clock sync the default model acknowledges the live write without sending a notification. Tests can opt into a hypothetical successful unsynced reply. The model does not replay captures.
 
-Use `python -m tests.ha_smoke` in a Home Assistant Core development environment to exercise entity creation, inspection and live timeout with virtual Bluetooth. Build the standalone `bodypedia_ble` library with `uv build --wheel`. The wheel and HA component share the same protocol sources.
+The virtual scale accepts live entry after a date and time sequence in the same connection. This models the observed difference between sessions. More trials are needed to establish whether both writes are necessary. Tests can set a load in tenths and receive generated weight notifications.
+
+Use `python -m tests.ha_smoke` in a Home Assistant Core development environment to exercise entity creation, inspection, live timeout and clock-synced weight collection with virtual Bluetooth. Build the standalone `bodypedia_ble` library with `uv build --wheel`. The wheel and HA component share the same protocol sources.
 
 ## Related work
 

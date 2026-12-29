@@ -25,6 +25,7 @@ class Experiment:
         self.stage = "subscribed"
         self.readings = 0
         self.stable = 0
+        self.stable_seen = asyncio.Event()
         self.keepalives = 0
         self.last_rx = self.last_tx = 0.0
         self.history_received = asyncio.Event()
@@ -32,6 +33,7 @@ class Experiment:
 
     def disconnect(self):
         self.disconnected.set()
+        self.stable_seen.set()
         self.reply.set()
         self.history_received.set()
 
@@ -68,6 +70,8 @@ class Experiment:
             if event == "weight":
                 self.readings += 1
                 self.stable += int(data["stable_weight"] > 0)
+                if self.stable:
+                    self.stable_seen.set()
             elif event == "history" and not self.history_received.is_set():
                 self.records += 1
                 self.history_received.set()
@@ -95,11 +99,15 @@ class Experiment:
         *,
         settle_ms=0,
         sync_clock=False,
+        stop_on_stable=False,
+        local_now=datetime.now,
         setup=False,
         history_count=0,
         body=False,
         unit=None,
     ):
+        if stop_on_stable and (body or history_count):
+            raise ValueError("Early stop requires a weight session")
         if not 0 <= history_count <= 100 or (
             history_count and (body or unit or setup or sync_clock)
         ):
@@ -124,7 +132,7 @@ class Experiment:
                 return
             if sync_clock:
                 for phase, request in zip(
-                    ("date", "time"), self.requests.clock(datetime.now()), strict=True
+                    ("date", "time"), self.requests.clock(local_now()), strict=True
                 ):
                     self.stage = phase
                     await self.send(phase, request, expect_reply=True)
@@ -147,6 +155,9 @@ class Experiment:
             loop = asyncio.get_running_loop()
             deadline = loop.time() + seconds
             while not self.disconnected.is_set():
+                if stop_on_stable and self.stable:
+                    status = "stable"
+                    return
                 if body and self.stable:
                     self.stage = "body"
                     await self.send("body", self.requests.body())
@@ -157,13 +168,16 @@ class Experiment:
                 if remaining <= 0:
                     break
                 try:
-                    await asyncio.wait_for(self.disconnected.wait(), min(1, remaining))
+                    wake = self.stable_seen if stop_on_stable else self.disconnected
+                    await asyncio.wait_for(wake.wait(), min(1, remaining))
                 except TimeoutError:
                     now = loop.time()
                     if now >= deadline:
                         break
                     if now - min(self.last_rx, self.last_tx) >= 5:
+                        self.stage = "keepalive"
                         await self.send("keepalive", self.requests.live())
+                        self.stage = "listening"
                         self.keepalives += 1
             status = "disconnected" if self.disconnected.is_set() else "deadline"
         except TimeoutError as err:

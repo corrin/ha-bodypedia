@@ -4,6 +4,7 @@ import asyncio
 from dataclasses import dataclass
 from functools import reduce
 from operator import xor
+from struct import pack
 
 
 @dataclass(frozen=True)
@@ -51,7 +52,9 @@ class VirtualScale:
         self.weighing = False
         self.records = []
         self.live_samples = []
+        self.load_tenths = None
         self.clock = {}
+        self.clock_steps = []
         self.unit = None
         self.body = False
         self.setup = False
@@ -59,8 +62,21 @@ class VirtualScale:
     def wake(self):
         self.awake = True
 
+    def set_load(self, tenths):
+        if not self.awake or type(tenths) is not int or tenths < 0:
+            raise ValueError("Expected a nonnegative load on an awake scale")
+        self.load_tenths = tenths
+        if self.weighing:
+            self.emit_load()
+
+    def emit_load(self):
+        value = self.load_tenths
+        data = pack(">BBBiiiB", 170, 1, 1, 0, value, value, 0).ljust(28, b"\0")
+        self.emit(data + bytes([reduce(xor, data), 85]), 0xA5)
+
     def sleep(self):
         self.disconnect()
+        self.load_tenths = None
         self.awake = False
 
     async def __aenter__(self):
@@ -79,6 +95,7 @@ class VirtualScale:
         self.live = False
         self.weighing = False
         self.setup = self.body = False
+        self.clock_steps.clear()
 
     def emit(self, frame, mask):
         if reduce(xor, frame[:-1]) or frame[-1] != 85:
@@ -128,6 +145,7 @@ class VirtualScale:
                     self.emit(self.records[token[0]], mask)
                 return
             self.clock[op[1]] = token
+            self.clock_steps.append(op[1])
         elif (
             self.live
             and mask == 165
@@ -147,11 +165,13 @@ class VirtualScale:
         elif token != self.session:
             raise ValueError("Wrong session")
         elif op == b"\x09\x02" and mask == 0xB7 ^ (token[0] & 240) ^ (token[2] & 15):
-            if not self.assume_live_reply:
+            if not self.assume_live_reply and self.clock_steps != [1, 2]:
                 return
             self.live = True
         elif op == b"\x01\x00" and self.live and mask == 0xA5:
             self.weighing = True
+            if self.load_tenths is not None:
+                self.emit_load()
             for frame in self.live_samples:
                 if frame[1] in (1, 2):
                     self.emit(frame, mask)

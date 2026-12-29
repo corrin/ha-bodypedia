@@ -34,8 +34,8 @@ MODES = {
     ),
     "7": (
         "Body mode",
-        ["--experiment", "--body"],
-        "Requests bioimpedance after stable weight. Follow the scale manual.",
+        ["--experiment", "--sync-clock", "--body"],
+        "Sets the clock and requests bioimpedance after stable weight. Follow the scale manual.",
     ),
     "8": (
         "First offline record",
@@ -76,6 +76,7 @@ def measurement_inputs(path):
             "error",
             "incomplete_line",
             "invalid_frame",
+            "impedance_pending",
             "impedance_error",
             "history",
             "end",
@@ -98,6 +99,9 @@ def measurement_inputs(path):
             source = "stable" if stable else "current"
         elif event == "impedance" and weight and weight > 0:
             freq = data["frequency_khz"]
+            if freq == 5 and data.get("progress") == 0:
+                bands = {}
+                continue
             if freq not in FREQUENCIES:
                 bands = {}
                 continue

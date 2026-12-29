@@ -32,8 +32,8 @@ async def check():
         for m in (button, sensor, switch):
             await m.async_setup_entry(hass, entry, entities.extend)
         print(__version__, len(entities))
-        assert len(entities) == 21 and len({e.unique_id for e in entities}) == 21
-        assert not entities[-1].is_on
+        assert len(entities) == 22 and len({e.unique_id for e in entities}) == 22
+        assert not entities[-1].is_on and not entities[-2].is_on
         runtime.record("weight", {"weight": 1, "stable_weight": 2})
         assert entities[3].native_value == 1 and entities[4].native_value == 2
         assert "weight" not in str(
@@ -63,6 +63,14 @@ async def check():
                 pass
             assert runtime.data["status"] == "live_failed", runtime.data
             print("inspection and timeout OK")
+            scale.set_load(123)
+            with patch.object(entities[-1], "async_write_ha_state"):
+                await entities[-1].async_turn_on()
+            await entities[1].async_press()
+            assert runtime.data["status"] == "stable"
+            assert entities[4].native_value == 12.3 and entities[3].native_value is None
+            assert runtime.trace["session"]["outcome"] == "stable"
+            print("clock sync and stable weight OK")
             print(
                 list(
                     (

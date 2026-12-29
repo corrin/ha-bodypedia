@@ -34,6 +34,8 @@ def decode(frame):
     if kind == 5:
         if frame[27] > 240:
             return "impedance_error", {"code": frame[27]}
+        if frame[3] == 1 and frame[26] == 0:
+            return "impedance_pending", {"progress": 0, "state": frame[27]}
         values = unpack_from(">4H8xH", frame, 8)
         return "impedance", {
             "data_type": frame[2],

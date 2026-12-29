@@ -31,6 +31,28 @@ class Tests(IsolatedAsyncioTestCase):
         self.client = Experiment(self.scale, self.scale.name, record)
         await self.scale.start_notify(NOTIFY, lambda _, p: self.client.receive(p))
 
+    async def test_clock_sync_and_generated_load(self):
+        from datetime import datetime
+
+        self.scale.assume_live_reply = False
+        self.scale.set_load(144)
+        await self.client.run(
+            60,
+            sync_clock=True,
+            stop_on_stable=True,
+            local_now=lambda: datetime(2025, 2, 1, 13, 5, 6),
+        )
+        self.assertEqual(self.scale.clock, {1: bytes([25, 2, 1]), 2: bytes([13, 5, 6])})
+        self.assertEqual(dict(self.events)["weight"]["stable_weight"], 14.4)
+        self.assertEqual(dict(self.events)["experiment_summary"], "stable")
+        self.assertFalse(self.scale.body or self.scale.setup)
+
+    def test_pending_and_error_are_not_electrode_values(self):
+        for state, expected in ((2, "impedance_pending"), (245, "impedance_error")):
+            event, data = decode(frame(bytes([5, 1, 1]) + bytes(23) + bytes([state])))
+            self.assertEqual(event, expected)
+            self.assertNotIn("segments", data)
+
     async def test_manual_body_session(self):
         self.scale.live_samples = [frame(pack(">BBiiiB", 1, 0, 20, 120, 121, 0))]
         for frequency in (1, 5, 8):
