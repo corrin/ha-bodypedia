@@ -13,6 +13,7 @@ only-include = [
   "custom_components/bodypedia/discovery.py",
   "custom_components/bodypedia/frames.py",
   "custom_components/bodypedia/flutter.py",
+  "custom_components/bodypedia/estimate.py",
   "custom_components/bodypedia/protocol.py",
   "custom_components/bodypedia/session.py",
   "custom_components/bodypedia/composition.py",

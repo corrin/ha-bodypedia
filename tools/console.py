@@ -12,6 +12,7 @@ from pathlib import Path
 from bleak import BleakError
 
 from custom_components.bodypedia.composition import bridge_fields, report
+from custom_components.bodypedia.estimate import estimate
 from custom_components.bodypedia.flutter import flutter_report
 from custom_components.bodypedia.frames import is_reply
 from custom_components.bodypedia.measurements import BodyScan
@@ -127,6 +128,27 @@ def measurement_inputs(path):
             if percent == 100 and scan.completion_error() is None:
                 yield {"source": source, **bridge_fields(weight, scan.bands)}
                 weight, scan = None, BodyScan()
+
+
+def estimates(path, *, height_cm, age, ohms_per_count, weight_unit):
+    """Ignore display references and current-weight fallbacks."""
+    if weight_unit not in ("kg", "lb"):
+        raise ValueError("Confirm the SDK weight unit as kg or lb")
+    factor = 1 if weight_unit == "kg" else 0.45359237
+    for index, group in enumerate(measurement_inputs(path), 1):
+        if group["source"] not in {"stable", "history"}:
+            continue
+        try:
+            result = estimate(
+                weight_kg=group["detail"]["p3"] / 10 * factor,
+                height_cm=height_cm,
+                age=age,
+                resource=group["resource"],
+                ohms_per_count=ohms_per_count,
+            )
+        except ValueError as error:
+            result = {"rejected": str(error)}
+        yield {"group": index, "weight_source": group["source"], **result}
 
 
 def summary(path):
@@ -294,6 +316,15 @@ def main():
     parser.add_argument("--list", action="store_true")
     offline = parser.add_mutually_exclusive_group()
     offline.add_argument(
+        "--estimate",
+        type=Path,
+        help="Experimental body fat estimate from a private JSONL capture",
+    )
+    parser.add_argument("--age", type=int)
+    parser.add_argument("--height-cm", type=float)
+    parser.add_argument("--ohms-per-count", type=float)
+    parser.add_argument("--weight-unit", choices=("kg", "lb"))
+    offline.add_argument(
         "--flutter-report",
         type=Path,
         help="Read a private Flutter detail JSON file offline",
@@ -305,6 +336,27 @@ def main():
         help="Inspect complete measurement groups from one JSONL capture",
     )
     args = parser.parse_args()
+    inputs = {
+        k: getattr(args, k)
+        for k in ("height_cm", "age", "ohms_per_count", "weight_unit")
+    }
+    if args.estimate:
+        if None in inputs.values():
+            parser.error(
+                "--estimate requires --age, --height-cm, --ohms-per-count and --weight-unit"
+            )
+        try:
+            results = list(estimates(args.estimate, **inputs))
+        except (OSError, ValueError, OverflowError, KeyError, TypeError) as error:
+            parser.error(str(error))
+        if not results:
+            parser.error(
+                "No complete scan with stable weight or history. No estimate produced."
+            )
+        print(json.dumps(results, indent=2, allow_nan=False))
+        return
+    if any(v is not None for v in inputs.values()):
+        parser.error("Profile and unit arguments require --estimate")
     if args.flutter_report:
         try:
             print(

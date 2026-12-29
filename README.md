@@ -91,6 +91,20 @@ The SDK checks a leading AA, a trailing 55 and the XOR checksum before the trail
 
 The Android bridge assembles weight and five segments at 5, 50 and 250 kHz for Flutter's `onUploadRaw` event. Run `python -m tools.console --inputs captures/FILE.jsonl` to reconstruct the measurement portions of `detail` (p3 to p18) and `resource` (15 named readings). The console labels current-weight fallbacks, stable weights and history separately. A lower-frequency update clears higher frequencies. An empty list means there was no complete group. This operation stays offline.
 
+### Experimental local body fat estimate
+
+Use `python -m tools.console --estimate captures/FILE.jsonl --age 42 --height-cm 170 --weight-unit kg --ohms-per-count 1` with your own profile and the recorded units. The numbers here are illustrative. One ohm per count is an unverified assumption. The estimate requires resistance in ohms at each segment. The Android field names alone cannot establish whether the raw counts represent resistance, impedance magnitude or a scaled value.
+
+The model follows [Malavolti et al. (2003), tables 1–4](https://www.inbody.sk/dokumenty/ffm-bedogni-2003.pdf). Their eight-electrode study of 110 healthy adults aged 21–82 used the sum of **both arms, both legs and trunk**. The fitted equation uses 500 kHz. BodyPedia exposes 250 kHz as its highest band. The paper reports similarly strong associations at both frequencies but does not supply interchangeable coefficients.
+
+1. Sum the five 250 kHz resistances in ohms. The 5 and 50 kHz bands provide consistency checks.
+2. Estimate the missing 500 kHz sum by multiplying by `(42 × 906 + 68 × 1084) / (42 × 937 + 68 × 1119) ≈ 0.9681`. This is our approximation from the ratio of pooled study means. Individual variation and differences between devices remain unknown.
+3. Apply the published equation `fat-free kg = 2.4 + 1.6 × height_cm² / estimated_sum_500_ohm`. Subtract fat-free mass from measured kilograms and express the difference as a percentage of weight. Age restricts use to the study range. This equation has no sex term.
+
+The versioned result includes the percentage-point change attributable to step 2. This is a sensitivity check, not a confidence interval. The paper's 2.80 kg root mean square error applies to its own 500 kHz model. Accuracy on BodyPedia is unknown. Use for software experiments only. HA does not expose these numbers. The console skips incomplete live measurements and current-weight fallbacks and reports rejected inputs instead of clipping estimates.
+
+For calibration, check raw units first. Pair each complete scan with a same-session reference and record which instrument produced it. Vendor agreement and accuracy against an independent reference are separate targets. Compare signed and absolute percentage-point errors on held-out sessions before changing the multiplier or coefficients. Keep personal data in ignored local storage.
+
 ### Flutter path
 
 The APK's Android bridge publishes the current and stable numbers separated by a pipe. It forwards positive scan percentages via `onIQFatNotify` and errors via `onIQFatErrorNotify`. In the traced screen, progress reaching 100 leads to `uploadCurrentStatistic`. The profile branch accepts numeric 1 or string "1" as sex code 1, falls back to 2, passes age and truncates parsed height to an integer. These are SDK codes. The Java method receives those fields, but its measurement maps only contain weight and segment values. The local `profile_arguments` helper models the numeric arguments for inspection. Applying any age or sex adjustment to impedance locally would require further evidence.
