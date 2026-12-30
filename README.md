@@ -68,6 +68,8 @@ The SDK checks all five segments at 100%. Each value must strictly decrease from
 
 In a hardware run of mode 10 the body request followed the first stable frame by 2.505 s. Both the body request and initial parameter received GATT acknowledgements. All 26 pending frames had zero progress and zero electrode values. Error 245 appeared before the first keepalive. No positive progress occurred, so this run could not test progress writes. The cause of the stall remains unknown.
 
+For a 0% stall, compare a standalone scan with the collector stopped. On the [LM-S001 display](https://manuals.plus/bodypedia/lm-s001-body-scale-manual.pdf), check the hand and foot contact indicators separately while the scan is pending. Record which stay lit, whether the Bluetooth icon is off and whether progress starts. A missing indicator narrows the contact problem to one electrode group. Both indicators lit with a persistent stall leaves the cause open. Neither the display's generic ERR message nor the app's posture warning establishes the meaning of BLE code 245. See [BodyPedia's preparation guidance](https://thebodypedia.com/en-cn/pages/how-to-measure-body-composition-accurately) for dry skin and contact checks.
+
 The console's **Live** column shows configured delay before live entry. **Body** shows elapsed time from the first stable reading to the body command. **Peak** shows the highest decoded scan percentage. A scan error can coexist with a valid weight and a later transport timeout.
 
 ### Android SDK protocol notes
