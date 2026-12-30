@@ -8,6 +8,8 @@ A passive scanner received `02 01 06 05 12 20 00 40 00`. These flags and connect
 
 The observed GATT database includes Generic Access, Generic Attribute and the Nordic UART service `6e400001-b5a3-f393-e0a9-e50e24dcca9e`. Characteristic 0002 accepts writes and 0003 supports notifications. No standard weight or body composition service appeared.
 
+None of four service discoveries exposed Battery Service (180F) or Battery Level (2A19). The recorded advertisements contain no manufacturer or service data. No battery field is identified in the weight or impedance frames. Advertising TX power and RSSI are radio measurements. Neither indicates remaining battery charge.
+
 ## Use
 
 Copy `custom_components/bodypedia` to the Home Assistant configuration directory under `custom_components`, restart Home Assistant and open Settings → Devices & services. Confirm a discovered candidate only after checking its identity. With passive proxies, enter a verified Bluetooth address manually while the scale is awake.
