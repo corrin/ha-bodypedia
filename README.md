@@ -66,7 +66,9 @@ For type 5 frames the SDK ignores frequency code 1 at step zero. Codes 1, 5 and 
 
 The SDK checks all five segments at 100%. Each value must strictly decrease from 5 to 50 to 250 kHz. SDK validation code 1 covers a missing early band or a failed comparison. Code 2 covers a missing final band. These local checks are separate from device status bytes. The console exports live inputs only after completion and validation.
 
-In a hardware run of mode 10 the body request followed the first stable frame by 2.505 s. Both the body request and initial parameter received GATT acknowledgements. All 26 pending frames had zero progress and zero electrode values. Error 245 appeared before the first keepalive. No positive progress occurred, so this run could not test progress writes. The cause of the stall remains unknown.
+In a hardware run of mode 10 the body request followed the first stable frame by 2.505 s. Both the body request and initial parameter received GATT acknowledgements. All 26 pending frames had zero progress and zero electrode values. Error 245 appeared before the first keepalive. No positive progress occurred, so this run could not test progress writes.
+
+In both connected runs, the first 245 followed 26 zero-progress frames. From the first such frame to the first error, the collector measured 2.73 s without the explicit body request and 2.63 s with the request and parameter. No commands were sent during either interval. This is consistent with a repeatable timeout. The trigger and the meaning of 245 remain unknown.
 
 For a 0% stall, compare a standalone scan with the collector stopped. The [LM-S001 manual, pages 7–9](https://manuals.plus/bodypedia/lm-s001-body-scale-manual.pdf#page=7) describes connecting the app after the test. Stand barefoot on a level surface with handles docked until the weight stops flashing (about three seconds). Then pull both handles, wrap palms around the lower electrodes and place thumbs on top. Keep arms away from the torso and thighs apart.
 
