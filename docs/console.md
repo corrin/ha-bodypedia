@@ -49,7 +49,9 @@ Run `python -m tools.console --list` for a read-only summary. In the interactive
 
 **Scan stuck at 0%.** Stop all collectors and compare a standalone measurement. The [LM-S001 manual, pages 7–9](https://manuals.plus/bodypedia/lm-s001-body-scale-manual.pdf#page=7) describes connecting the app after the test. Stand barefoot on a level surface with handles docked until the weight stops flashing. Then pull both handles, wrap palms around the lower electrodes and place thumbs on top. Keep arms away from the torso and thighs apart.
 
-Check the [hand and foot indicators](https://manuals.plus/bodypedia/lm-s001-body-scale-manual.pdf#page=5) while still on the scale. Record which light up, Bluetooth status and any progress. See [contact guidance](https://thebodypedia.com/en-cn/pages/how-to-measure-body-composition-accurately). The display's ERR message does not establish the meaning of [Bluetooth status 245](protocol.md#scan-status).
+Check the [hand and foot indicators](https://manuals.plus/bodypedia/lm-s001-body-scale-manual.pdf#page=5) while holding both handles on the scale. An image taken after stepping off cannot establish contact during the scan. [BodyPedia's contact guidance](https://thebodypedia.com/pages/how-to-measure-body-composition-accurately) recommends wiping dry palms and soles with a damp tissue or towel.
+
+If the official app also stalls, check whether it received a live weight. Record any app error and whether the display stays on after stepping off. A shared symptom makes a collector-specific cause less likely. Neither the displayed percentage nor a generic ERR identifies [Bluetooth status 245](protocol.md#scan-status).
 
 ## Scripted capture
 
