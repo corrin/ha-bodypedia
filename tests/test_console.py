@@ -100,6 +100,19 @@ class ConsoleTest(unittest.TestCase):
         self.assertEqual(record["source"], "history")
         self.assertEqual(record["detail"]["p18"], 250)
 
+    def test_scan_error_with_stable_weight_and_late_timeout(self):
+        self.event("weight", {"stable_weight": 12})
+        self.event("impedance_pending", {"progress": 0})
+        self.event("impedance_error", {"code": 245})
+        self.event("impedance_error", {"code": 245})
+        self.event("stage_timeout", "keepalive")
+        result = summary(self.path)
+        self.assertEqual(result["outcome"], "scan error 245")
+        self.assertEqual(result["scan_errors"], {245: 2})
+        self.assertEqual(result["peak_percent"], 0)
+        self.assertEqual(result["stable"], 12)
+        self.assertEqual(result["timeout"], "keepalive")
+
     def test_timeout_phase(self):
         self.event("stage_timeout", "date")
         self.assertEqual(summary(self.path)["outcome"], "date timeout")

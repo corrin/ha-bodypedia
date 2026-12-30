@@ -59,6 +59,7 @@ class VirtualScale:
         self.body = False
         self.progress = []
         self.require_feedback = False
+        self.stall_at_zero = False
         self.scan_step = 0
         self.setup = False
 
@@ -101,6 +102,12 @@ class VirtualScale:
         self.clock_steps.clear()
         self.scan_step = 0
         self.progress.clear()
+
+    def emit_stalled_scan(self):
+        """Zero electrode values and progress precede device error 245."""
+        for state in (*range(10), 245, 245):
+            data = bytes([170, 5, 1, 1]) + bytes(23) + bytes([state])
+            self.emit(data + bytes([reduce(xor, data), 85]), 0xA5)
 
     def next_step(self):
         """Hypothesis for tests: one valid progress write releases the next step."""
@@ -182,6 +189,10 @@ class VirtualScale:
                     if token[0] != self.scan_step * 100 // 15:
                         raise ValueError("Feedback does not match the current step")
                     self.next_step()
+            elif self.stall_at_zero:
+                if not self.body or token != bytes([0, 35, 0]):
+                    raise ValueError("Expected initial scan parameter")
+                self.emit_stalled_scan()
             elif self.require_feedback:
                 if not self.body or token != bytes([0, 35, 0]):
                     raise ValueError("Expected initial scan parameter")

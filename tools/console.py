@@ -176,6 +176,9 @@ def display_reference(path):
 
 def summary(path):
     counts = Counter()
+    scan_errors = Counter()
+    peak = None
+    first_stable_ns = body_delay_ms = None
     replies, commands = [], []
     stable = timeout = last = started = end_result = None
     config = {}
@@ -189,14 +192,32 @@ def summary(path):
             started = row.get("time")
         elif last == "command_attempt":
             commands.append(row["command"])
+            if (
+                row["command"] == "body"
+                and first_stable_ns is not None
+                and "elapsed_ns" in row
+            ):
+                body_delay_ms = round((row["elapsed_ns"] - first_stable_ns) / 1_000_000)
         elif last == "session_reply":
             replies.append(data)
         elif last == "weight" and data["stable_weight"] > 0:
+            if first_stable_ns is None:
+                first_stable_ns = row.get("elapsed_ns")
             value = data["stable_weight"]
             multiple |= stable is not None and stable != value
             stable = value
         elif last == "stage_timeout":
             timeout = data
+        elif last == "impedance_error":
+            scan_errors[data["code"]] += 1
+        elif last == "scan_progress":
+            peak = max(peak or 0, data)
+        elif last == "impedance_pending" or (
+            last == "impedance"
+            and data.get("frequency_khz") == 5
+            and data.get("progress") == 0
+        ):
+            peak = peak or 0
         elif last == "end":
             end_result = data
         elif last == "notification" and counts["handshake_attempt"]:
@@ -233,10 +254,22 @@ def summary(path):
         outcome = "stable value"
     if counts["history"]:
         outcome = "history received"
+    if counts["scan_complete"]:
+        outcome = "scan complete"
+    elif scan_errors:
+        outcome = f"scan error {next(iter(scan_errors))}"
+    elif counts["scan_validation_error"]:
+        outcome = "invalid scan"
+    elif "body" in commands and stable:
+        outcome = "scan incomplete"
     return {
         "file": path.name,
         "outcome": outcome,
         "delay_ms": config.get("settle_ms", 0),
+        "body_delay_ms": body_delay_ms,
+        "scan_errors": dict(scan_errors),
+        "peak_percent": peak,
+        "timeout": timeout,
         "commands": commands,
         "replies": replies,
         "counts": dict(counts),
@@ -259,9 +292,9 @@ def summary(path):
 def table(paths):
     print("\n  BODY PEDIA    /    PRIVATE CAPTURE LOG")
     print(
-        "  #   Local start         Delay     RX   Result                 Stable    Display     Delta"
+        "  #   Local start          Live    Body     RX   Peak   Result                 Stable    Display     Delta"
     )
-    print("  " + "-" * 88)
+    print("  " + "-" * 105)
     for index, path in enumerate(paths, 1):
         s = summary(path)
         dt = datetime.fromtimestamp(s["started"] or path.stat().st_mtime)
@@ -271,9 +304,11 @@ def table(paths):
         elif s["approximate"] is not None:
             display = f"~{s['approximate']} {s['unit']}"
         stable = s["stable"] if s["stable"] is not None else "-"
+        body = "-" if s["body_delay_ms"] is None else f"{s['body_delay_ms']}ms"
+        peak = "-" if s["peak_percent"] is None else f"{s['peak_percent']}%"
         delta = "-" if s["numeric_delta"] is None else f"{s['numeric_delta']:+g}"
         print(
-            f"{index:3}   {dt:%Y-%m-%d %H:%M}   {s['delay_ms']:4}ms {s['counts'].get('notification', 0):5}   {s['outcome']:<21} {stable:>7}    {display:<10} {delta:>5}"
+            f"{index:3}   {dt:%Y-%m-%d %H:%M}   {s['delay_ms']:4}ms {body:>7} {s['counts'].get('notification', 0):5}   {peak:>4}   {s['outcome']:<21} {stable:>7}    {display:<10} {delta:>5}"
         )
     if not paths:
         print("  No captures yet.")

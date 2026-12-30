@@ -91,6 +91,18 @@ class Tests(IsolatedAsyncioTestCase):
         self.assertEqual(self.scale.scan_step, 1)
         self.assertEqual(self.scale.progress, [])
 
+    async def test_stalled_scan_keeps_weight_without_sending_progress(self):
+        self.scale.set_load(143)
+        self.scale.stall_at_zero = True
+        await self.client.run(0.1, sync_clock=True, body=True, body_feedback=True)
+        self.assertEqual(dict(self.events)["weight"]["stable_weight"], 14.3)
+        self.assertEqual(dict(self.events)["impedance_error"], {"code": 245})
+        self.assertIn("impedance_pending", dict(self.events))
+        self.assertNotIn("scan_complete", dict(self.events))
+        self.assertNotIn("scan_progress", dict(self.events))
+        self.assertEqual(self.scale.progress, [])
+        self.assertFalse(self.client.feedback_enabled)
+
     async def test_progress_feedback(self):
         self.scale.set_load(111)
         for code, value in [(1, 300), (5, 200), (8, 100)]:
